@@ -318,11 +318,11 @@ test('runtime source has no legacy Places endpoints and cache versions move toge
     assert.doesNotMatch(appSource, /places\.Autocomplete\(|place_changed|getPlace\(\)/);
     assert.match(html, /gmp-place-autocomplete id="restaurant-search"/);
     assert.match(html, /gmp-place-autocomplete id="location-override-search"/);
-    assert.match(html, /css\/styles\.css\?v=27/);
-    assert.match(html, /js\/app\.js\?v=27/);
-    assert.match(appSource, /firebase-config\.js\?v=27/);
-    assert.match(appSource, /places-new\.js\?v=27/);
-    assert.match(appSource, /sw\.js\?v=27/);
-    assert.match(worker, /lincoln-eats-v27/);
+    assert.match(html, /css\/styles\.css\?v=28/);
+    assert.match(html, /js\/app\.js\?v=28/);
+    assert.match(appSource, /firebase-config\.js\?v=28/);
+    assert.match(appSource, /places-new\.js\?v=28/);
+    assert.match(appSource, /sw\.js\?v=28/);
+    assert.match(worker, /lincoln-eats-v28/);
     assert.match(worker, /'\/js\/places-new\.js'/);
 });

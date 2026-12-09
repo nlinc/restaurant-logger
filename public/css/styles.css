@@ -1750,6 +1750,9 @@ body {
   width: 100%;
 }
 
+.checkin-actions button:disabled,
+.checkin-later:disabled { cursor: wait; opacity: 0.65; }
+
 .quick-log-panel {
   background:
     radial-gradient(circle at 100% 0, rgba(95, 143, 122, 0.18), transparent 48%),

@@ -5,7 +5,7 @@ import {
     query, where, orderBy, limit, onSnapshot, getDocs,
     signInWithPopup, signInWithRedirect, getRedirectResult, signOut, onAuthStateChanged,
     httpsCallable, mapsApiKey
-} from './firebase-config.js?v=27';
+} from './firebase-config.js?v=28';
 import {
     autocompletePlaceToLocation,
     autocompletePlaceToSavedPlace,
@@ -13,7 +13,7 @@ import {
     createAutocompleteSelectionHandler,
     installLocalPlacesPreviewProvider,
     setAutocompleteLocationBias
-} from './places-new.js?v=27';
+} from './places-new.js?v=28';
 
 const isLocalUiPreview = ['localhost', '127.0.0.1'].includes(window.location.hostname)
     && new URLSearchParams(window.location.search).get('ui-preview') === '1';
@@ -122,6 +122,7 @@ let tastePreferences = getDefaultTastePreferences();
 let manualLocationOverride = null;
 let lastResolvedLocation = null;
 let pendingChoiceSavePromise = null;
+let pendingCheckinSave = null;
 const recommendationCache = new Map();
 const MAX_PRECISE_LOCATION_METERS = 805;
 
@@ -661,6 +662,7 @@ function resetUserScopedClientState() {
     circlePlaces = [];
     aiChatHistoryData = [];
     pendingChoiceSavePromise = null;
+    pendingCheckinSave = null;
     selectedMealPeriod = getDefaultMealPeriod();
     selectedVibe = 'anything';
     tastePreferences = getDefaultTastePreferences();
@@ -1859,9 +1861,19 @@ function renderPendingCheckin() {
         </div>
         <button class="checkin-later" data-checkin-later>Not yet—keep it saved</button>
     `;
+    if (pendingCheckinSave) markPendingCheckinSaving(pending);
+}
+
+function markPendingCheckinSaving(pending) {
+    pendingCheckin.querySelectorAll('button').forEach(button => { button.disabled = true; });
+    if (JSON.stringify(pending) === pendingCheckinSave.record) {
+        const selected = pendingCheckin.querySelector(`[data-checkin-rating="${pendingCheckinSave.rating}"]`);
+        selected.textContent = 'Saving…';
+    }
 }
 
 pendingCheckin.addEventListener('click', async (e) => {
+    if (pendingCheckinSave) return;
     if (e.target.closest('[data-checkin-later]')) {
         clearPendingCheckin();
         renderPendingCheckin();
@@ -1881,20 +1893,38 @@ pendingCheckin.addEventListener('click', async (e) => {
     if (!pending) return renderPendingCheckin();
 
     const rating = Number(ratingButton.dataset.checkinRating);
-    ratingButton.disabled = true;
-    ratingButton.textContent = 'Saving...';
+    if (![1, 2, 3].includes(rating)) return;
+    const attempt = { rating, key: getPendingCheckinStorageKey(), record: JSON.stringify(pending) };
+    const isCurrent = () => pendingCheckinSave === attempt
+        && getPendingCheckinStorageKey() === attempt.key
+        && JSON.stringify(readPendingCheckin()) === attempt.record;
+    const choiceSave = pendingChoiceSavePromise;
+    const restoreRatingFocus = document.activeElement === ratingButton;
+    pendingCheckinSave = attempt;
+    markPendingCheckinSaving(pending);
 
-    if (pendingChoiceSavePromise) {
-        await pendingChoiceSavePromise;
-        pendingChoiceSavePromise = null;
-    }
-    const saved = await savePendingCheckin(pending, rating);
-    if (saved) {
-        clearPendingCheckin();
-        renderPendingCheckin();
-    } else {
-        ratingButton.disabled = false;
-        renderPendingCheckin();
+    try {
+        if (choiceSave) {
+            await choiceSave;
+            if (pendingChoiceSavePromise === choiceSave) pendingChoiceSavePromise = null;
+        }
+        if (!isCurrent()) return;
+        const saved = await savePendingCheckin(pending, rating);
+        if (!isCurrent()) return;
+        if (saved) {
+            clearPendingCheckin();
+            showToast('Visit saved. Your next picks just got smarter.', 'success');
+        } else {
+            showToast('Could not save that check-in. Try again.', 'error');
+        }
+    } finally {
+        if (pendingCheckinSave === attempt) {
+            const restoreFocus = restoreRatingFocus && currentView === 'feed' && isCurrent()
+                && (document.activeElement === document.body || document.activeElement === ratingButton);
+            pendingCheckinSave = null;
+            renderPendingCheckin();
+            if (restoreFocus) pendingCheckin.querySelector(`[data-checkin-rating="${rating}"]`)?.focus();
+        }
     }
 });
 
@@ -1926,11 +1956,9 @@ async function savePendingCheckin(pending, rating) {
             if (targetId) await updateDoc(doc(db, 'saved_places', targetId), payload);
             else await addDoc(collection(db, 'saved_places'), payload);
         }
-        showToast('Visit saved. Your next picks just got smarter.', 'success');
         return true;
     } catch (error) {
         console.error('Pending check-in save failed:', error);
-        showToast('Could not save that check-in. Try again.', 'error');
         return false;
     }
 }
@@ -2824,7 +2852,7 @@ if ('serviceWorker' in navigator) {
             window.location.reload();
         });
 
-        navigator.serviceWorker.register('/sw.js?v=27')
+        navigator.serviceWorker.register('/sw.js?v=28')
             .then(reg => {
                 console.log('Service Worker registered successfully.', reg.scope);
 
