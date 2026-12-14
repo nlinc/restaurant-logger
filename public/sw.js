@@ -1,4 +1,4 @@
-const CACHE_NAME = 'lincoln-eats-v28';
+const CACHE_NAME = 'lincoln-eats-v29';
 const ASSETS = [
   '/',
   '/index.html',
@@ -7,6 +7,7 @@ const ASSETS = [
   '/js/app.js',
   '/js/firebase-config.js',
   '/js/places-new.js',
+  '/js/saved-places.js',
   '/icons/icon-180.png',
   '/icons/icon-192.png',
   '/icons/icon-512.png',

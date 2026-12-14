@@ -1,11 +1,12 @@
 // Lincoln Eats — App Logic
+import { isSavedCheckin, planPlaceChange } from './saved-places.js?v=29';
 import {
     db, auth, functions, googleProvider,
-    collection, addDoc, doc, updateDoc, deleteDoc, serverTimestamp,
+    collection, addDoc, doc, updateDoc, getDocsFromServer, runTransaction, serverTimestamp,
     query, where, orderBy, limit, onSnapshot, getDocs,
     signInWithPopup, signInWithRedirect, getRedirectResult, signOut, onAuthStateChanged,
     httpsCallable, mapsApiKey
-} from './firebase-config.js?v=28';
+} from './firebase-config.js?v=29';
 import {
     autocompletePlaceToLocation,
     autocompletePlaceToSavedPlace,
@@ -13,7 +14,7 @@ import {
     createAutocompleteSelectionHandler,
     installLocalPlacesPreviewProvider,
     setAutocompleteLocationBias
-} from './places-new.js?v=28';
+} from './places-new.js?v=29';
 
 const isLocalUiPreview = ['localhost', '127.0.0.1'].includes(window.location.hostname)
     && new URLSearchParams(window.location.search).get('ui-preview') === '1';
@@ -668,6 +669,8 @@ function resetUserScopedClientState() {
     tastePreferences = getDefaultTastePreferences();
     manualLocationOverride = null;
     lastResolvedLocation = null;
+    saveBtn.textContent = 'Save Visit';
+    wishlistBtn.textContent = 'Save for later';
     recommendationCache.clear();
     homeRecommendations.innerHTML = '';
     recommendationHistory.innerHTML = '';
@@ -1072,14 +1075,18 @@ async function handleSave(status) {
     btn.disabled = true;
     btn.textContent = 'Saving...';
 
-    const { id, ...placeData } = selectedPlace;
+    // A Saved card can contain stale private fields. Never copy them into a new visit.
+    const {
+        place_id = null, name, google_rating = null, types = [], address = '',
+        price_level = null, lat = null, lng = null
+    } = selectedPlace;
     const payload = {
-        ...placeData,
+        place_id, name, google_rating, types, address, price_level, lat, lng,
         user_rating: status === 'visited' ? getSelectedRating() : null,
         tags: [...tags],
         notes: notesInput.value.trim(),
         order_items: status === 'visited' ? [...(scannedReceiptData?.order_items || [])] : [],
-        total_amount: status === 'visited' ? (scannedReceiptData?.total_amount || null) : null,
+        total_amount: status === 'visited' ? (scannedReceiptData?.total_amount ?? null) : null,
         receipt: status === 'visited' && scannedReceiptData ? scannedReceiptData : null,
         status: status,
         visited_at: serverTimestamp(),
@@ -1088,47 +1095,18 @@ async function handleSave(status) {
     };
 
     try {
-        const existing = selectedPlace.id ? selectedPlace : findExistingPlace(payload);
-        let savedPlaceId = existing?.id || null;
-        if (existing) {
-            if (status === 'visited' && ['wishlist', 'recommended', 'dismissed'].includes(existing.status)) {
-                await updateDoc(doc(db, "saved_places", existing.id), payload);
-                showToast(existing.status === 'wishlist' ? 'Wishlist item converted to visit.' : 'Recommendation converted to visit.', 'success');
-            } else if (status === 'visited') {
-                const docRef = await addDoc(collection(db, "saved_places"), payload);
-                savedPlaceId = docRef.id;
-                showToast('Visit saved!', 'success');
-            } else if (status === 'wishlist' && (!existing.status || existing.status === 'visited')) {
-                showToast('You already logged this place.', 'info');
-                btn.disabled = false;
-                btn.textContent = originalText;
-                return false;
-            } else if (status === 'wishlist' && existing.status === 'wishlist') {
-                showToast('That place is already on your wishlist.', 'info');
-                btn.disabled = false;
-                btn.textContent = originalText;
-                return false;
-            } else if (status === 'wishlist' && ['recommended', 'dismissed'].includes(existing.status)) {
-                await updateDoc(doc(db, "saved_places", existing.id), payload);
-                showToast('Added to Wishlist!', 'success');
-            } else if (existing.status === 'dismissed') {
-                await deleteDoc(doc(db, "saved_places", existing.id));
-                const docRef = await addDoc(collection(db, "saved_places"), payload);
-                savedPlaceId = docRef.id;
-                showToast(status === 'visited' ? 'Visit saved!' : 'Added to Wishlist!', 'success');
-            } else {
-                showToast('That place is already saved.', 'info');
-                btn.disabled = false;
-                btn.textContent = originalText;
-                return false;
-            }
-        } else {
-            const docRef = await addDoc(collection(db, "saved_places"), payload);
-            savedPlaceId = docRef.id;
-            showToast(status === 'visited' ? 'Visit saved!' : 'Added to Wishlist!', 'success');
+        const saved = await writeSavedPlace(payload, selectedPlace.id);
+        if (currentUser?.uid !== payload.uid) return false;
+        if (saved.result) {
+            showToast(saved.result === 'already_visited'
+                ? 'You already logged this place.' : 'That place is already on your wishlist.', 'info');
+            btn.disabled = false;
+            btn.textContent = originalText;
+            return false;
         }
 
-        applySavedPlaceLocally(savedPlaceId, payload);
+        applySavedPlaceLocally(saved.id, saved.data);
+        showToast(status === 'visited' ? 'Visit saved!' : 'Added to Wishlist!', 'success');
 
         // Reset form
         invalidateRestaurantSelection();
@@ -1146,6 +1124,7 @@ async function handleSave(status) {
         return true;
 
     } catch (e) {
+        if (currentUser?.uid !== payload.uid) return false;
         console.error("Error saving:", e);
         btn.disabled = false;
         btn.textContent = originalText;
@@ -1195,11 +1174,62 @@ function listenToHistory() {
     });
 }
 
-function findExistingPlace(place, statuses = ['visited', 'wishlist', 'dismissed', undefined, null]) {
-    return allPlaces.find(saved => {
-        if (!statuses.includes(saved.status)) return false;
-        return isSamePlace(saved, place);
-    }) || null;
+// History is limited to 100 rows. Resolve a missing match by owner + place,
+// never by a circle member's card or an unscoped restaurant search.
+async function findExistingPlace(place, uid, chosenAt) {
+    const cached = allPlaces.find(saved => saved.uid === uid && matchesSavedPlace(saved, place));
+    if (cached && !chosenAt) return cached;
+
+    const field = place.place_id && !place.place_id.startsWith('scanned_') ? 'place_id' : 'name';
+    const matches = await getDocsFromServer(query(collection(db, 'saved_places'),
+        where('uid', '==', uid), where(field, '==', place[field])));
+    if (currentUser?.uid !== uid) throw new Error('Account changed during save.');
+    const rows = matches.docs.map(snapshot => ({ ...snapshot.data(), id: snapshot.id }))
+        .filter(saved => matchesSavedPlace(saved, place));
+    return rows.find(saved => isSavedCheckin(saved, chosenAt))
+        || rows.find(saved => saved.status === 'wishlist')
+        || rows.find(saved => !saved.status || saved.status === 'visited')
+        || rows[0] || cached;
+}
+
+async function writeSavedPlace(payload, savedId, options = {}) {
+    const { uid } = payload;
+    const existing = !savedId || options.chosenAt
+        ? await findExistingPlace(payload, uid, options.chosenAt) : null;
+    if (currentUser?.uid !== uid) throw new Error('Account changed during save.');
+    const targetId = savedId || existing?.id;
+    if (!targetId) {
+        const ref = await addDoc(collection(db, 'saved_places'), payload);
+        return { id: ref.id, data: payload };
+    }
+
+    // A pending choice may already have created a repeat visit under a new ID.
+    if (existing && isSavedCheckin(existing, options.chosenAt)) return { result: 'saved' };
+    const ref = doc(db, 'saved_places', targetId);
+    return runTransaction(db, async transaction => {
+        const snapshot = await transaction.get(ref);
+        const saved = snapshot.data();
+        if (currentUser?.uid !== uid || !matchesSavedPlace(saved, payload)) {
+            throw new Error('Saved place or account changed.');
+        }
+        const plan = planPlaceChange(saved, payload, options);
+        if (plan.result) return plan;
+        if (plan.create) {
+            const visit = doc(collection(db, 'saved_places'));
+            transaction.set(visit, plan.create);
+            return { id: visit.id, data: plan.create };
+        }
+        transaction.update(ref, plan.patch);
+        return { id: ref.id, data: { ...saved, ...plan.patch } };
+    });
+}
+
+function matchesSavedPlace(a, b) {
+    if (!a || !b) return false;
+    if (a.place_id && b.place_id && !a.place_id.startsWith('scanned_') && !b.place_id.startsWith('scanned_')) {
+        return a.place_id === b.place_id;
+    }
+    return isSamePlace(a, b);
 }
 
 function isSamePlace(a, b) {
@@ -1684,9 +1714,11 @@ function renderRecommendationCardsHtml(recommendations, surface) {
 async function recordRecommendations(recommendations, surface) {
     if (!currentUser) return;
 
+    const uid = currentUser.uid;
     const writes = recommendations.map(async rec => {
         const place = recommendationToPlace(rec);
-        const existing = findExistingPlace(place, ['visited', 'wishlist', 'dismissed', 'recommended', undefined, null]);
+        const existing = await findExistingPlace(place, uid);
+        if (currentUser?.uid !== uid) throw new Error('Account changed during recommendations.');
         if (existing) {
             rec.saved_place_id = existing.id;
             return;
@@ -1704,6 +1736,7 @@ async function recordRecommendations(recommendations, surface) {
             visited_at: serverTimestamp(),
             uid: currentUser.uid
         });
+        if (currentUser?.uid !== uid) throw new Error('Account changed during recommendations.');
         rec.saved_place_id = docRef.id;
     });
 
@@ -1770,11 +1803,13 @@ async function handleRecommendationAction(rec, action, btn) {
         const saveResult = await saveRecommendation(rec, action);
         const card = btn.closest('[data-rec-card]');
         if (card) card.classList.add('rec-card-saved');
-        const feedbackMessage = saveResult === 'already_visited'
-            ? 'Already in your visit history.'
-            : saveResult === 'kept_visit'
-                ? 'Noted. Your visit history is unchanged.'
-                : action === 'wishlist' ? 'Added to Saved.' : 'Noted for future picks.';
+        const feedbackMessage = saveResult === 'kept_wishlist'
+            ? 'Already in Saved. Your notes are unchanged.'
+            : saveResult === 'already_visited'
+                ? 'Already in your visit history.'
+                : saveResult === 'kept_visit'
+                    ? 'Noted. Your visit history is unchanged.'
+                    : action === 'wishlist' ? 'Added to Saved.' : 'Noted for future picks.';
         showToast(feedbackMessage, 'success');
     } catch (e) {
         console.error("Recommendation action error:", e);
@@ -1931,7 +1966,7 @@ pendingCheckin.addEventListener('click', async (e) => {
 async function savePendingCheckin(pending, rating) {
     if (!currentUser || ![1, 2, 3].includes(rating)) return false;
     const place = recommendationToPlace(pending);
-    const existing = findExistingPlace(place, ['visited', 'wishlist', 'recommended', undefined, null]);
+    const chosenAt = pending.chosen_at;
     const payload = {
         ...place,
         user_rating: rating,
@@ -1942,20 +1977,14 @@ async function savePendingCheckin(pending, rating) {
         receipt: null,
         status: 'visited',
         source: 'ai_recommendation',
-        acted_at: serverTimestamp(),
+        acted_at: Number.isFinite(chosenAt) ? new Date(chosenAt) : serverTimestamp(),
         visited_at: serverTimestamp(),
         uid: currentUser.uid,
         circle_id: currentCircle ? currentCircle.id : null
     };
 
     try {
-        if (existing && (!existing.status || existing.status === 'visited')) {
-            await addDoc(collection(db, 'saved_places'), payload);
-        } else {
-            const targetId = existing?.id || pending.saved_place_id;
-            if (targetId) await updateDoc(doc(db, 'saved_places', targetId), payload);
-            else await addDoc(collection(db, 'saved_places'), payload);
-        }
+        await writeSavedPlace(payload, pending.saved_place_id, { feedback: true, chosenAt });
         return true;
     } catch (error) {
         console.error('Pending check-in save failed:', error);
@@ -1965,17 +1994,6 @@ async function savePendingCheckin(pending, rating) {
 
 async function saveRecommendation(rec, status) {
     const place = recommendationToPlace(rec);
-    const duplicate = findExistingPlace(place, ['visited', 'wishlist', 'dismissed', 'recommended', undefined, null]);
-    const targetId = rec.saved_place_id || duplicate?.id;
-
-    if (duplicate && status === 'wishlist' && (!duplicate.status || duplicate.status === 'visited')) {
-        return 'already_visited';
-    }
-
-    if (duplicate && status === 'dismissed' && (!duplicate.status || duplicate.status === 'visited')) {
-        return 'kept_visit';
-    }
-
     const payload = {
         ...place,
         user_rating: null,
@@ -1989,15 +2007,8 @@ async function saveRecommendation(rec, status) {
         circle_id: currentCircle ? currentCircle.id : null
     };
 
-    if (targetId) {
-        await updateDoc(doc(db, "saved_places", targetId), payload);
-    } else {
-        await addDoc(collection(db, "saved_places"), {
-            ...payload,
-            recommended_at: serverTimestamp()
-        });
-    }
-    return 'saved';
+    const saved = await writeSavedPlace(payload, rec.saved_place_id, { feedback: true });
+    return saved.result || 'saved';
 }
 
 function recommendationToPlace(rec) {
@@ -2852,7 +2863,7 @@ if ('serviceWorker' in navigator) {
             window.location.reload();
         });
 
-        navigator.serviceWorker.register('/sw.js?v=28')
+        navigator.serviceWorker.register('/sw.js?v=29')
             .then(reg => {
                 console.log('Service Worker registered successfully.', reg.scope);
 
