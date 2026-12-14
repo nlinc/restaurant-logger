@@ -39,6 +39,10 @@
       "path": "js/places-new.js"
     },
     {
+      "source": "public/js/saved-places.js",
+      "path": "js/saved-places.js"
+    },
+    {
       "source": "public/manifest.json",
       "path": "manifest.json"
     },
@@ -61,7 +65,8 @@
     [
       "node",
       "--test",
-      "scripts/places-new.test.mjs"
+      "scripts/places-new.test.mjs",
+      "scripts/saved-places.test.mjs"
     ],
     [
       "node",
