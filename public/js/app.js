@@ -1,12 +1,12 @@
 // Lincoln Eats — App Logic
-import { isSavedCheckin, planPlaceChange } from './saved-places.js?v=29';
+import { isSavedCheckin, matchesPendingVisit, personalAddress, planPlaceChange, sameBranch } from './saved-places.js?v=31';
 import {
     db, auth, functions, googleProvider,
     collection, addDoc, doc, updateDoc, getDocsFromServer, runTransaction, serverTimestamp,
     query, where, orderBy, limit, onSnapshot, getDocs,
     signInWithPopup, signInWithRedirect, getRedirectResult, signOut, onAuthStateChanged,
     httpsCallable, mapsApiKey
-} from './firebase-config.js?v=29';
+} from './firebase-config.js?v=31';
 import {
     autocompletePlaceToLocation,
     autocompletePlaceToSavedPlace,
@@ -14,7 +14,7 @@ import {
     createAutocompleteSelectionHandler,
     installLocalPlacesPreviewProvider,
     setAutocompleteLocationBias
-} from './places-new.js?v=29';
+} from './places-new.js?v=31';
 
 const isLocalUiPreview = ['localhost', '127.0.0.1'].includes(window.location.hostname)
     && new URLSearchParams(window.location.search).get('ui-preview') === '1';
@@ -71,6 +71,8 @@ const savePreferencesBtn = document.getElementById('save-preferences-btn');
 const locationOverrideSearch = document.getElementById('location-override-search');
 const useCurrentLocationBtn = document.getElementById('use-current-location-btn');
 const locationPreferenceHelp = document.getElementById('location-preference-help');
+const visitCheckin = document.getElementById('visit-checkin');
+const visitCheckinPlace = document.getElementById('visit-checkin-place');
 const pendingCheckin = document.getElementById('pending-checkin');
 const quickLogPanel = document.getElementById('quick-log-panel');
 
@@ -124,6 +126,9 @@ let manualLocationOverride = null;
 let lastResolvedLocation = null;
 let pendingChoiceSavePromise = null;
 let pendingCheckinSave = null;
+let visitMatch = null;
+let formSave = null;
+let receiptScan = null;
 const recommendationCache = new Map();
 const MAX_PRECISE_LOCATION_METERS = 805;
 
@@ -512,11 +517,27 @@ function renderTags() {
 }
 
 // ===== Save Buttons =====
+// A decision belongs to one selection and one specific choice, even if
+// the next choice is the same restaurant. Rating edits keep that decision.
 function updateSaveBtn() {
-    const hasPlace = !!selectedPlace;
-    saveBtn.disabled = !hasPlace || !getSelectedRating();
-    wishlistBtn.disabled = !hasPlace;
+    const pending = selectedPlace && readPendingCheckin();
+    const record = matchesPendingVisit(selectedPlace, pending) ? JSON.stringify(pending) : null;
+    if (visitMatch?.place !== selectedPlace || visitMatch?.record !== record) {
+        visitMatch = record ? { place: selectedPlace, pending, record } : null;
+        visitCheckin.hidden = !visitMatch;
+        visitCheckin.querySelectorAll('input').forEach(input => { input.checked = false; });
+        visitCheckinPlace.textContent = visitMatch
+            ? [pending.name, pending.address, new Date(pending.chosen_at).toLocaleDateString()].filter(Boolean).join(' · ')
+            : '';
+    }
+    const busy = !!formSave || !!pendingCheckinSave || !!receiptScan;
+    visitCheckin.disabled = busy;
+    saveBtn.disabled = busy || !selectedPlace || !getSelectedRating()
+        || (!!visitMatch && !visitCheckin.querySelector('input:checked'));
+    wishlistBtn.disabled = busy || !selectedPlace;
 }
+
+visitCheckin.addEventListener('change', updateSaveBtn);
 
 saveBtn.addEventListener('click', () => handleSave('visited'));
 wishlistBtn.addEventListener('click', () => handleSave('wishlist'));
@@ -664,6 +685,10 @@ function resetUserScopedClientState() {
     aiChatHistoryData = [];
     pendingChoiceSavePromise = null;
     pendingCheckinSave = null;
+    formSave = null;
+    receiptScan = null;
+    scanReceiptBtn.disabled = false;
+    scanReceiptBtn.textContent = 'Scan or upload receipt';
     selectedMealPeriod = getDefaultMealPeriod();
     selectedVibe = 'anything';
     tastePreferences = getDefaultTastePreferences();
@@ -875,7 +900,10 @@ scanReceiptBtn.addEventListener('click', () => {
 
 receiptFileInput.addEventListener('change', async (e) => {
     const file = e.target.files[0];
-    if (!file) return;
+    if (!file || formSave || receiptScan) return;
+    const scan = { place: selectedPlace };
+    receiptScan = scan;
+    updateSaveBtn();
     invalidateRestaurantSelection();
 
     // Reset file input so it can trigger change again on same file
@@ -892,17 +920,20 @@ receiptFileInput.addEventListener('change', async (e) => {
         // Call our scanReceipt Cloud Function
         const scanReceiptFn = httpsCallable(functions, 'scanReceipt');
         const result = await scanReceiptFn({ base64: rawBase64, mimeType });
+        if (receiptScan !== scan || selectedPlace !== scan.place) return;
         const data = result.data;
 
         if (data.error) {
             throw new Error(data.error);
         }
 
+        // A different receipt requires a fresh decision, even at the same branch.
+        visitMatch = null;
         scannedReceiptData = normalizeReceiptData(data);
 
         // Auto-fill fields from scanned output. If a restaurant is already selected,
         // keep that place and only add meal details to the current log.
-        if (data.restaurantName && !selectedPlace) {
+        if (data.restaurantName && (!selectedPlace || selectedPlace.place_id?.startsWith('scanned_'))) {
             searchInput.value = data.restaurantName;
             selectedPlace = {
                 place_id: "scanned_" + Date.now(),
@@ -936,14 +967,19 @@ receiptFileInput.addEventListener('change', async (e) => {
         showToast('Receipt details added to this log.', 'success');
 
     } catch (err) {
+        if (receiptScan !== scan) return;
         console.error("Receipt Scanner Error:", err);
         const message = err instanceof Error && err.message
             ? err.message
             : 'Receipt scanning failed. Please try again.';
         showToast(message, 'error');
     } finally {
-        scanReceiptBtn.disabled = false;
-        scanReceiptBtn.textContent = originalText;
+        if (receiptScan === scan) {
+            receiptScan = null;
+            scanReceiptBtn.disabled = false;
+            scanReceiptBtn.textContent = originalText;
+            updateSaveBtn();
+        }
     }
 });
 
@@ -1069,17 +1105,31 @@ async function handleSave(status) {
         return false;
     }
 
+    if (formSave || pendingCheckinSave || receiptScan) return false;
+    const decision = visitMatch;
+    updateSaveBtn();
+    if (status === 'visited' && (decision !== visitMatch || saveBtn.disabled)) {
+        renderPendingCheckin();
+        showToast('Check your visit and rating before saving.', 'info');
+        return false;
+    }
+    const linked = status === 'visited' && decision && visitCheckin.querySelector('input:checked').value === 'match'
+        ? decision.pending : null;
+    const place = selectedPlace;
     const btn = status === 'visited' ? saveBtn : wishlistBtn;
     const originalText = btn.textContent;
 
-    btn.disabled = true;
+    const attempt = {};
+    formSave = attempt;
+    scanReceiptBtn.disabled = true;
+    renderPendingCheckin();
     btn.textContent = 'Saving...';
 
     // A Saved card can contain stale private fields. Never copy them into a new visit.
     const {
         place_id = null, name, google_rating = null, types = [], address = '',
         price_level = null, lat = null, lng = null
-    } = selectedPlace;
+    } = linked ? recommendationToPlace(linked) : place;
     const payload = {
         place_id, name, google_rating, types, address, price_level, lat, lng,
         user_rating: status === 'visited' ? getSelectedRating() : null,
@@ -1094,20 +1144,33 @@ async function handleSave(status) {
         circle_id: currentCircle ? currentCircle.id : null
     };
 
+    if (linked) {
+        payload.source = 'ai_recommendation';
+        payload.acted_at = new Date(linked.chosen_at);
+    }
+
     try {
-        const saved = await writeSavedPlace(payload, selectedPlace.id);
-        if (currentUser?.uid !== payload.uid) return false;
-        if (saved.result) {
+        if (linked && pendingChoiceSavePromise) await pendingChoiceSavePromise;
+        if (formSave !== attempt || currentUser?.uid !== payload.uid) return false;
+        if (linked && JSON.stringify(readPendingCheckin()) !== decision.record) {
+            showToast('Your pick changed. Check the visit before saving.', 'info');
+            return false;
+        }
+        const saved = await writeSavedPlace(payload, place.id || linked?.saved_place_id,
+            linked ? { chosenAt: linked.chosen_at } : {});
+        if (formSave !== attempt || currentUser?.uid !== payload.uid) return false;
+        if (saved.result && saved.result !== 'saved') {
             showToast(saved.result === 'already_visited'
                 ? 'You already logged this place.' : 'That place is already on your wishlist.', 'info');
-            btn.disabled = false;
-            btn.textContent = originalText;
             return false;
         }
 
-        applySavedPlaceLocally(saved.id, saved.data);
+        // A retry after a lost acknowledgement may find the committed visit.
+        if (linked && JSON.stringify(readPendingCheckin()) === decision.record) clearPendingCheckin();
+        if (saved.id) applySavedPlaceLocally(saved.id, saved.data);
         showToast(status === 'visited' ? 'Visit saved!' : 'Added to Wishlist!', 'success');
 
+        if (selectedPlace !== place) return true;
         // Reset form
         invalidateRestaurantSelection();
         searchInput.value = '';
@@ -1119,17 +1182,19 @@ async function handleSave(status) {
         const checked = document.querySelector('.category-rating input:checked');
         if (checked) checked.checked = false;
 
-        btn.textContent = originalText;
-        updateSaveBtn();
         return true;
-
     } catch (e) {
-        if (currentUser?.uid !== payload.uid) return false;
+        if (formSave !== attempt || currentUser?.uid !== payload.uid) return false;
         console.error("Error saving:", e);
-        btn.disabled = false;
-        btn.textContent = originalText;
         showToast('Failed to save. Please try again.', 'error');
         return false;
+    } finally {
+        if (formSave === attempt) {
+            formSave = null;
+            scanReceiptBtn.disabled = false;
+            btn.textContent = originalText;
+            renderPendingCheckin();
+        }
     }
 }
 
@@ -1341,6 +1406,11 @@ function formatOrderItems(items) {
 }
 
 
+function renderBranchAddress(place) {
+    const address = personalAddress(place, currentUser?.uid);
+    return address ? `<p class="visit-card-address" dir="auto">${escapeHtml(address)}</p>` : '';
+}
+
 function renderHistoryFeed() {
     historySection.querySelectorAll('.visit-card').forEach(c => c.remove());
 
@@ -1444,6 +1514,7 @@ function renderHistoryFeed() {
                     <span class="visit-card-date">${date}</span>
                 </div>
             </div>
+            ${renderBranchAddress(visit)}
             ${stars ? `<div class="visit-card-stars">${stars}</div>` : ''}
             ${mealDetailsHtml}
             ${tagsHtml ? `<div class="visit-card-tags">${tagsHtml}</div>` : ''}
@@ -1455,7 +1526,8 @@ function renderHistoryFeed() {
 }
 
 function getRestaurantVisitStats(place) {
-    const visits = allPlaces.filter(saved => (!saved.status || saved.status === 'visited') && isSamePlace(saved, place));
+    const visits = allPlaces.filter(saved => saved.uid === place.uid
+        && (!saved.status || saved.status === 'visited') && sameBranch(saved, place));
     return { count: visits.length };
 }
 
@@ -1547,6 +1619,8 @@ function getPlaceTime(place) {
 }
 
 function renderWishlistCards(places) {
+    // A nearby filter can finish after the account changes.
+    places = places.filter(place => currentUser && place.uid === currentUser.uid);
     const empty = wishlistSection.querySelector('.empty-state');
     if (places.length === 0) {
         if (empty) empty.style.display = 'block';
@@ -1570,6 +1644,7 @@ function renderWishlistCards(places) {
                 <span class="visit-card-name">${escapeHtml(place.name)}</span>
                 <button class="log-this-btn" data-id="${place.id}">Log Visit</button>
             </div>
+            ${renderBranchAddress(place)}
             ${meta ? `<div class="visit-card-stars" style="color: var(--text-muted); font-size: 0.75rem;">${meta}</div>` : ''}
             ${place.notes ? `<p class="visit-card-notes">${escapeHtml(place.notes)}</p>` : ''}
             ${tagsHtml ? `<div class="visit-card-tags">${tagsHtml}</div>` : ''}
@@ -1860,7 +1935,7 @@ function readPendingCheckin() {
     if (!key) return null;
     try {
         const pending = JSON.parse(localStorage.getItem(key) || 'null');
-        if (!pending || !pending.name) return null;
+        if (!pending?.name || !Number.isFinite(pending.chosen_at) || pending.chosen_at > Date.now()) return null;
         if (Date.now() - Number(pending.chosen_at || 0) > 14 * 86400000) {
             localStorage.removeItem(key);
             return null;
@@ -1877,6 +1952,7 @@ function clearPendingCheckin() {
 }
 
 function renderPendingCheckin() {
+    updateSaveBtn();
     if (!pendingCheckin || !currentUser) return;
     const pending = readPendingCheckin();
     if (!pending) {
@@ -1888,6 +1964,7 @@ function renderPendingCheckin() {
     pendingCheckin.hidden = false;
     pendingCheckin.innerHTML = `
         <h3>Did you make it to ${escapeHtml(pending.name)}?</h3>
+        ${pending.address ? `<p>${escapeHtml(pending.address)}</p>` : ''}
         <p>One tap helps Lincoln make the next set of picks better.</p>
         <div class="checkin-actions">
             <button data-checkin-rating="3">❤️ Loved it</button>
@@ -1896,19 +1973,19 @@ function renderPendingCheckin() {
         </div>
         <button class="checkin-later" data-checkin-later>Not yet—keep it saved</button>
     `;
-    if (pendingCheckinSave) markPendingCheckinSaving(pending);
+    if (pendingCheckinSave || formSave) markPendingCheckinSaving(pending);
 }
 
 function markPendingCheckinSaving(pending) {
     pendingCheckin.querySelectorAll('button').forEach(button => { button.disabled = true; });
-    if (JSON.stringify(pending) === pendingCheckinSave.record) {
+    if (JSON.stringify(pending) === pendingCheckinSave?.record) {
         const selected = pendingCheckin.querySelector(`[data-checkin-rating="${pendingCheckinSave.rating}"]`);
         selected.textContent = 'Saving…';
     }
 }
 
 pendingCheckin.addEventListener('click', async (e) => {
-    if (pendingCheckinSave) return;
+    if (pendingCheckinSave || formSave) return;
     if (e.target.closest('[data-checkin-later]')) {
         clearPendingCheckin();
         renderPendingCheckin();
@@ -1936,6 +2013,7 @@ pendingCheckin.addEventListener('click', async (e) => {
     const choiceSave = pendingChoiceSavePromise;
     const restoreRatingFocus = document.activeElement === ratingButton;
     pendingCheckinSave = attempt;
+    updateSaveBtn();
     markPendingCheckinSaving(pending);
 
     try {
@@ -2863,7 +2941,7 @@ if ('serviceWorker' in navigator) {
             window.location.reload();
         });
 
-        navigator.serviceWorker.register('/sw.js?v=29')
+        navigator.serviceWorker.register('/sw.js?v=31')
             .then(reg => {
                 console.log('Service Worker registered successfully.', reg.scope);
 
