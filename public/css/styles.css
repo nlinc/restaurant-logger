@@ -940,6 +940,53 @@ body {
   background: var(--bg-surface-elevated);
 }
 
+.price-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.35rem;
+  margin: -0.95rem -0.4rem 0 0;
+}
+
+.price-heading .recommendation-lane { margin: 0; }
+.price-heading ~ .rec-meta { margin-top: 0.25rem; }
+.price-heading ~ .rec-actions { margin-top: 0.45rem; }
+.home-rec-card .rec-meta { gap: 0.35rem 0.55rem; }
+.rec-price { color: var(--text-secondary); }
+
+.price-highlight-toggle {
+  min-height: 44px;
+  flex-shrink: 0;
+  padding: 0 0.4rem;
+  color: var(--text-secondary);
+  background: transparent;
+  border: 0;
+  border-radius: var(--radius-sm);
+  font: inherit;
+  font-size: 0.72rem;
+  font-weight: 700;
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+  cursor: pointer;
+}
+
+.price-highlight-toggle:focus-visible { outline: 2px solid var(--accent); }
+.price-highlight-toggle[aria-pressed="true"] {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.decision-hero .price-highlighted {
+  border-color: var(--accent);
+  box-shadow: inset 3px 0 var(--accent);
+}
+
+.price-highlighted .rec-price {
+  color: var(--accent-text);
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+
 .verified-badge {
   color: var(--success);
   font-size: 0.7rem;

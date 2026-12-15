@@ -1,3 +1,25 @@
+// Only use a verified place's numeric tier. A pending choice has already
+// passed this check when stored and carries no model price string.
+export function recommendationPrice(rec, fromPending = false) {
+    const tier = rec?.price_level;
+    if (typeof rec?.place_id !== 'string' || !rec.place_id.trim() || rec.place_id.startsWith('scanned_')) return null;
+    if (!fromPending && rec.verified !== true) return null;
+    return Number.isInteger(tier) && tier >= 1 && tier <= 4 ? tier : null;
+}
+
+// Highlight only when it helps distinguish one returned pick from another.
+export function canHighlightPrice(recommendations) {
+    const count = recommendations.filter(rec => recommendationPrice(rec) === 1).length;
+    return count > 0 && count < recommendations.length;
+}
+
+// A generated explanation can contradict the place tier or promise a bill.
+export function recommendationReason(rec) {
+    const text = typeof rec?.reasoning === 'string' ? rec.reasoning : '';
+    return /[$€£¥]|\b(?:budget\w*|pric\w*|afford\w*|cheap\w*|cost\w*|inexpensive|expensive|dollars?|bill|wallet|fits your settings)\b/i.test(text)
+        ? '' : text;
+}
+
 // Only show an address from the signed-in diner’s own record.
 export function personalAddress(place, uid) {
     return uid && place?.uid === uid && typeof place.address === 'string' ? place.address.trim() : '';
