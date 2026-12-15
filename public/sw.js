@@ -1,4 +1,4 @@
-const CACHE_NAME = 'lincoln-eats-v29';
+const CACHE_NAME = 'lincoln-eats-v31';
 const ASSETS = [
   '/',
   '/index.html',

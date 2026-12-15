@@ -7,7 +7,7 @@
     <title>Lincoln Eats — Food, Decided</title>
     <meta name="description" content="Get three nearby restaurant picks matched to your mood, then teach Lincoln your taste with one-tap feedback.">
     <meta name="theme-color" content="#0a0a0a">
-    <link rel="stylesheet" href="css/styles.css?v=29">
+    <link rel="stylesheet" href="css/styles.css?v=31">
     <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png">
     
     <!-- PWA Configurations -->
@@ -171,6 +171,13 @@
                                 <input type="radio" id="rating-skip-it" name="rating" value="1"><label for="rating-skip-it">👎 Skip it</label>
                             </div>
                         </div>
+
+                        <fieldset id="visit-checkin" class="visit-checkin" hidden>
+                            <legend>Which visit are you logging?</legend>
+                            <p id="visit-checkin-place"></p>
+                            <label><input type="radio" name="visit-choice" value="match"> This was tonight’s pick</label>
+                            <label><input type="radio" name="visit-choice" value="separate"> A different visit</label>
+                        </fieldset>
 
                         <details class="optional-details">
                             <summary>Add tags or notes</summary>
@@ -340,7 +347,7 @@
         });
     </script>
     <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
-    <script type="module" src="js/app.js?v=29"></script>
+    <script type="module" src="js/app.js?v=31"></script>
 </body>
 
 </html>

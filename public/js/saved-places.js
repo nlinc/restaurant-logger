@@ -1,3 +1,26 @@
+// Only show an address from the signed-in diner’s own record.
+export function personalAddress(place, uid) {
+    return uid && place?.uid === uid && typeof place.address === 'string' ? place.address.trim() : '';
+}
+
+// Scans have temporary IDs. Never infer a branch from a name alone or
+// override two conflicting Places IDs with a text match.
+export function sameBranch(place, other, savedId) {
+    if (!place || !other) return false;
+    const stable = id => typeof id === 'string' && id.trim() && !id.startsWith('scanned_');
+    if (stable(place.place_id) && stable(other.place_id)) {
+        return place.place_id === other.place_id;
+    }
+    if (place.id && place.id === savedId) return true;
+    const normalize = value => String(value || '').trim().replace(/\s+/g, ' ').toLowerCase();
+    const same = key => normalize(place[key]) !== '' && normalize(place[key]) === normalize(other[key]);
+    return same('name') && same('address');
+}
+
+export function matchesPendingVisit(place, pending) {
+    return Number.isFinite(pending?.chosen_at) && sameBranch(place, pending, pending.saved_place_id);
+}
+
 // Only a pending choice carries a stable choice time through retries and reloads.
 // Use the existing action timestamp, leaving visited_at as the server log time.
 export function isSavedCheckin(saved, chosenAt) {
@@ -26,10 +49,11 @@ export function planPlaceChange(saved, payload, { feedback = false, chosenAt } =
         // Retain the original visibility, place details, notes and order. A quick
         // rating supplies no new personal fields. A direct log can add to them.
         const patch = { status: 'visited', user_rating: payload.user_rating, visited_at: payload.visited_at };
-        if (feedback) {
+        if (feedback || Number.isFinite(chosenAt)) {
             patch.source = payload.source;
             patch.acted_at = payload.acted_at;
-        } else {
+        }
+        if (!feedback) {
             if (payload.notes && payload.notes !== saved.notes) {
                 patch.notes = [saved.notes, payload.notes].filter(Boolean).join('\n');
             }

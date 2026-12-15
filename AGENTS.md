@@ -70,7 +70,7 @@ bundler, or framework unless explicitly asked. `chart.js` is loaded via a plain
 - PWA manifest: `public/manifest.json`, icons in `public/icons/`
 - Cloud Functions: `functions/index.js` (the two callables above). `functions/check.js`, `functions/migrate_ratings.js`, `functions/output.txt`, and `scratch/check_data.js` are one-off local admin/debug scripts (direct `firebase-admin` access to inspect/migrate Firestore data) — not part of the app and not part of the routine loop. `functions/output.txt` is gitignored scratch output.
 - Security rules: `firestore.rules` (two collections: `saved_places`, `circles`) and `firestore.indexes.json` — no Storage rules.
-- Saved-place transitions: `public/js/saved-places.js` decides whether to keep, patch, or append a record from an owner-checked transaction. A pending rating uses the device choice time for `acted_at` to identify retries. Preserve original wishlist details and sharing when converting it.
+- Saved-place transitions: `public/js/saved-places.js` decides whether to keep, patch, or append a record from an owner-checked transaction. A pending rating or explicitly linked manual/receipt visit uses the device choice time for `acted_at` to identify retries. Require a branch match and an explicit decision before linking. Clear only the same account’s matching prompt after a successful save. Preserve original wishlist details and sharing when converting it.
 - Tests: provider-free Node checks in `scripts/`. No root `package.json`; `functions/package.json`'s `test` script is a stub that always exits 1 — don't treat it as a real check.
 
 ## The loop (run before declaring done)
@@ -105,8 +105,8 @@ Then verify manually and state exactly what you exercised:
   phone widths. Live Google requests and Cloud/API-key changes belong to a
   separately authorized rollout smoke test.
 - If you touch `public/css/styles.css` or `public/js/app.js`, bump the cache-buster:
-  the `?v=N` query params in `public/index.html` (`css/styles.css?v=29`,
-  `js/app.js?v=29`) AND `CACHE_NAME` in `public/sw.js` (`lincoln-eats-v29`) must move
+  the `?v=N` query params in `public/index.html` (`css/styles.css?v=31`,
+  `js/app.js?v=31`) AND `CACHE_NAME` in `public/sw.js` (`lincoln-eats-v31`) must move
   together, or phones will keep serving the stale cached version.
 
 Never claim the work is complete without doing this loop and reporting what you
