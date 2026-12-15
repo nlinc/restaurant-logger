@@ -1,13 +1,13 @@
 // Lincoln Eats — App Logic
-import { HistoryPages, LIVE_LIMIT } from './history-pages.js?v=32';
-import { isSavedCheckin, matchesPendingVisit, personalAddress, planPlaceChange, sameBranch } from './saved-places.js?v=32';
+import { HistoryPages, LIVE_LIMIT } from './history-pages.js?v=33';
+import { canHighlightPrice, isSavedCheckin, matchesPendingVisit, personalAddress, planPlaceChange, recommendationPrice, recommendationReason, sameBranch } from './saved-places.js?v=33';
 import {
     db, auth, functions, googleProvider,
     collection, addDoc, doc, updateDoc, getDocsFromServer, runTransaction, serverTimestamp,
     query, where, orderBy, limit, startAfter, onSnapshot, getDocs,
     signInWithPopup, signInWithRedirect, getRedirectResult, signOut, onAuthStateChanged,
     httpsCallable, mapsApiKey
-} from './firebase-config.js?v=32';
+} from './firebase-config.js?v=33';
 import {
     autocompletePlaceToLocation,
     autocompletePlaceToSavedPlace,
@@ -15,7 +15,7 @@ import {
     createAutocompleteSelectionHandler,
     installLocalPlacesPreviewProvider,
     setAutocompleteLocationBias
-} from './places-new.js?v=32';
+} from './places-new.js?v=33';
 
 const isLocalUiPreview = ['localhost', '127.0.0.1'].includes(window.location.hostname)
     && new URLSearchParams(window.location.search).get('ui-preview') === '1';
@@ -734,6 +734,8 @@ function resetUserScopedClientState() {
     saveBtn.textContent = 'Save Visit';
     wishlistBtn.textContent = 'Save for later';
     recommendationCache.clear();
+    aiChatHistory.replaceChildren();
+    getRecommendationBtn.disabled = false;
     homeRecommendations.innerHTML = '';
     recommendationHistory.innerHTML = '';
     pendingCheckin.hidden = true;
@@ -1166,7 +1168,7 @@ async function handleSave(status) {
     const {
         place_id = null, name, google_rating = null, types = [], address = '',
         price_level = null, lat = null, lng = null
-    } = linked ? recommendationToPlace(linked) : place;
+    } = linked ? recommendationToPlace(linked, true) : place;
     const payload = {
         place_id, name, google_rating, types, address, price_level, lat, lng,
         user_rating: status === 'visited' ? getSelectedRating() : null,
@@ -1796,6 +1798,7 @@ function renderWishlistCards(places) {
 async function handleHomeRecommendations() {
     if (!currentUser || !homeRecommendations) return;
 
+    const session = historyPages;
     const originalText = getRecommendationBtn.textContent;
     getRecommendationBtn.disabled = true;
     getRecommendationBtn.textContent = 'Thinking...';
@@ -1808,7 +1811,7 @@ async function handleHomeRecommendations() {
         const previewRecommendations = [
             { lane: 'reliable', name: 'Neighborhood Favorite', cuisine: 'Italian', price_range: '$$', reasoning: 'A dependable nearby match for your usual comfort-food mood.', google_rating: 4.7, is_open_now: true, verified: true, address: '12 Market Street' },
             { lane: 'new', name: 'Fresh Find Kitchen', cuisine: 'Thai', price_range: '$$', reasoning: 'Close to what you enjoy, with enough novelty to make this meal interesting.', google_rating: 4.6, is_open_now: true, verified: true, address: '48 Pine Avenue' },
-            { lane: 'wildcard', name: 'The Clever Detour', cuisine: 'Mediterranean', price_range: '$$', reasoning: 'A smart change of pace that still fits your budget and distance.', google_rating: 4.5, is_open_now: null, verified: true, address: '7 River Road' }
+            { lane: 'wildcard', name: 'The Clever Detour', cuisine: 'Mediterranean', price_range: '$$', reasoning: 'A change of pace near your search.', google_rating: 4.5, is_open_now: null, verified: true, address: '7 River Road' }
         ];
         homeRecommendations.innerHTML = renderRecommendationCardsHtml(previewRecommendations, 'home');
         getRecommendationBtn.disabled = false;
@@ -1820,8 +1823,10 @@ async function handleHomeRecommendations() {
         let location;
         try {
             location = await resolveDiningLocation({ requirePrecise: true });
+            if (session !== historyPages) return;
             updateResolvedLocation(location);
         } catch (locationError) {
+            if (session !== historyPages) return;
             renderLocationError(locationError);
             homeRecommendations.innerHTML = `<div class="inline-empty">${escapeHtml(getLocationErrorMessage(locationError))} Use Change to choose where to search.</div>`;
             return;
@@ -1836,19 +1841,24 @@ async function handleHomeRecommendations() {
             preferences: tastePreferences
         });
 
+        if (session !== historyPages) return;
         if (!result.recommendations || result.recommendations.length === 0) {
             homeRecommendations.innerHTML = `<div class="inline-empty">${escapeHtml(result.reply || 'No recommendations yet. Add a few more places and try again.')}</div>`;
             return;
         }
 
         await recordRecommendations(result.recommendations, 'home');
+        if (session !== historyPages) return;
         homeRecommendations.innerHTML = renderRecommendationCardsHtml(result.recommendations, 'home');
     } catch (e) {
+        if (session !== historyPages) return;
         console.error("Home recommendation error:", e);
         homeRecommendations.innerHTML = '<div class="inline-empty error">Could not load recommendations. Try again in a bit.</div>';
     } finally {
-        getRecommendationBtn.disabled = false;
-        getRecommendationBtn.textContent = originalText;
+        if (session === historyPages) {
+            getRecommendationBtn.disabled = false;
+            getRecommendationBtn.textContent = originalText;
+        }
     }
 }
 
@@ -1867,6 +1877,17 @@ async function requestRecommendations({ message, lat = null, lng = null, mode = 
     return result.data || {};
 }
 
+// Keep the toggle and its state on this result set. No request, storage or reordering.
+homeRecommendations.addEventListener('click', event => {
+    const toggle = event.target.closest('.price-highlight-toggle');
+    if (!toggle) return;
+    const active = toggle.getAttribute('aria-pressed') !== 'true';
+    toggle.setAttribute('aria-pressed', String(active));
+    homeRecommendations.querySelectorAll('[data-low-price]').forEach(card => {
+        card.classList.toggle('price-highlighted', active);
+    });
+});
+
 function renderRecommendationCardsHtml(recommendations, surface) {
     const laneLabels = {
         reliable: 'Reliable match',
@@ -1874,28 +1895,39 @@ function renderRecommendationCardsHtml(recommendations, surface) {
         wildcard: 'Smart wildcard'
     };
 
+    const offerHighlight = surface === 'home' && canHighlightPrice(recommendations);
     return recommendations.map((rec, index) => {
-        const key = storeRecommendation(rec);
+        const key = storeRecommendation(rec, surface);
+        const tier = recommendationPrice(rec);
+        const priceLabel = tier ? `Price guide · ${'$'.repeat(tier)}` : 'Price unknown';
         const encodedKey = encodeURIComponent(key);
         const fallbackLane = ['reliable', 'new', 'wildcard'][index];
         const lane = rec.lane || (surface === 'home' ? fallbackLane : null);
+        const laneLabel = lane ? `<span class="recommendation-lane">${escapeHtml(laneLabels[lane] || lane)}</span>` : '';
+        const heading = offerHighlight && index === 0
+            ? `<div class="price-heading">
+                ${laneLabel}
+                <button type="button" class="price-highlight-toggle" aria-pressed="false"
+                    aria-controls="home-recommendations">Highlight $ picks</button>
+               </div>`
+            : laneLabel;
         const stars = rec.google_rating ? `⭐ ${rec.google_rating}` : '';
         const openStatus = rec.is_open_now === true ? '🟢 Open now' : rec.is_open_now === false ? '🟡 Closed now' : '';
-        const verified = rec.verified ? '✓ Verified' : '';
+        const verified = rec.verified === true && rec.place_id ? '✓ Place verified' : '';
         const bookLinks = renderCardActions(rec.name, rec.lat, rec.lng, rec.place_id, rec.address, surface === 'home');
 
         return `
-            <div class="ai-rec-card ${surface === 'home' ? 'home-rec-card' : ''}" data-rec-card="${encodedKey}">
-                ${lane ? `<span class="recommendation-lane">${escapeHtml(laneLabels[lane] || lane)}</span>` : ''}
+            <div class="ai-rec-card ${surface === 'home' ? 'home-rec-card' : ''}" data-rec-card="${encodedKey}"${offerHighlight && tier === 1 ? ' data-low-price' : ''}>
+                ${heading}
                 <h4>
                     ${escapeHtml(rec.name)}
                     ${verified ? `<span class="verified-badge">${verified}</span>` : ''}
                 </h4>
-                <p class="reasoning">${escapeHtml(rec.reasoning || 'Recommended based on your taste profile.')}</p>
+                <p class="reasoning">${escapeHtml(recommendationReason(rec) || 'Recommended for your search.')}</p>
                 ${rec.address ? `<p class="rec-address">📍 ${escapeHtml(rec.address)}</p>` : ''}
                 <div class="rec-meta">
                     ${rec.cuisine ? `<span>🍽 ${escapeHtml(rec.cuisine)}</span>` : ''}
-                    ${rec.price_range ? `<span>💰 ${escapeHtml(rec.price_range)}</span>` : ''}
+                    <span class="rec-price">${priceLabel}</span>
                     ${stars ? `<span>${stars}</span>` : ''}
                     ${openStatus ? `<span>${openStatus}</span>` : ''}
                 </div>
@@ -1918,10 +1950,11 @@ async function recordRecommendations(recommendations, surface) {
     if (!currentUser) return;
 
     const uid = currentUser.uid;
+    const session = historyPages;
     const writes = recommendations.map(async rec => {
         const place = recommendationToPlace(rec);
         const existing = await findExistingPlace(place, uid);
-        if (currentUser?.uid !== uid) throw new Error('Account changed during recommendations.');
+        if (session !== historyPages || currentUser?.uid !== uid) throw new Error('Account changed during recommendations.');
         if (existing) {
             rec.saved_place_id = existing.id;
             return;
@@ -1931,7 +1964,7 @@ async function recordRecommendations(recommendations, surface) {
             ...place,
             user_rating: null,
             tags: place.types || [],
-            notes: rec.reasoning || '',
+            notes: recommendationReason(rec),
             status: 'recommended',
             source: 'ai_recommendation',
             recommendation_surface: surface,
@@ -1939,15 +1972,16 @@ async function recordRecommendations(recommendations, surface) {
             visited_at: serverTimestamp(),
             uid: currentUser.uid
         });
-        if (currentUser?.uid !== uid) throw new Error('Account changed during recommendations.');
+        if (session !== historyPages || currentUser?.uid !== uid) throw new Error('Account changed during recommendations.');
         rec.saved_place_id = docRef.id;
     });
 
     await Promise.all(writes);
 }
 
-function storeRecommendation(rec) {
-    const key = rec.place_id || `${rec.name || 'unknown'}|${rec.address || ''}`;
+function storeRecommendation(rec, surface) {
+    // Chat may return different evidence for a place still visible on Home.
+    const key = surface === 'chat' ? `chat:${recommendationCache.size}` : rec.place_id || `${rec.name || 'unknown'}|${rec.address || ''}`;
     recommendationCache.set(key, rec);
     return key;
 }
@@ -2046,7 +2080,7 @@ function storePendingCheckin(rec) {
         address: rec.address || '',
         google_rating: rec.google_rating || null,
         types: Array.isArray(rec.types) ? rec.types.slice(0, 10) : [],
-        price_level: rec.price_level || null,
+        price_level: recommendationPrice(rec),
         lat: rec.lat || null,
         lng: rec.lng || null,
         chosen_at: Date.now()
@@ -2171,7 +2205,7 @@ pendingCheckin.addEventListener('click', async (e) => {
 
 async function savePendingCheckin(pending, rating) {
     if (!currentUser || ![1, 2, 3].includes(rating)) return false;
-    const place = recommendationToPlace(pending);
+    const place = recommendationToPlace(pending, true);
     const chosenAt = pending.chosen_at;
     const payload = {
         ...place,
@@ -2204,7 +2238,7 @@ async function saveRecommendation(rec, status) {
         ...place,
         user_rating: null,
         tags: place.types || [],
-        notes: rec.reasoning || '',
+        notes: recommendationReason(rec),
         status,
         source: 'ai_recommendation',
         acted_at: serverTimestamp(),
@@ -2217,23 +2251,17 @@ async function saveRecommendation(rec, status) {
     return saved.result || 'saved';
 }
 
-function recommendationToPlace(rec) {
+function recommendationToPlace(rec, fromPending = false) {
     return {
         place_id: rec.place_id || null,
         name: rec.name || 'Recommended place',
         google_rating: rec.google_rating || null,
         types: rec.types || (rec.cuisine ? [rec.cuisine.toLowerCase().replace(/\s+/g, '_')] : []),
         address: rec.address || '',
-        price_level: rec.price_level || priceRangeToLevel(rec.price_range),
+        price_level: recommendationPrice(rec, fromPending),
         lat: rec.lat || null,
         lng: rec.lng || null
     };
-}
-
-function priceRangeToLevel(priceRange) {
-    if (!priceRange) return null;
-    const dollarCount = (String(priceRange).match(/\$/g) || []).length;
-    return dollarCount || null;
 }
 
 function calculateDistance(lat1, lon1, lat2, lon2) {
@@ -2646,6 +2674,7 @@ aiMoodChips.querySelectorAll('.mood-chip').forEach(chip => {
 async function handleConciergeChat(userText) {
     if (!currentUser) return;
 
+    const session = historyPages;
     // Append user bubble
     appendChatBubble('user', userText);
     
@@ -2666,13 +2695,16 @@ async function handleConciergeChat(userText) {
         const lat = pos?.coords?.latitude || null;
         const lng = pos?.coords?.longitude || null;
 
+        if (session !== historyPages) return;
         const data = await requestRecommendations({ message: userText, lat, lng });
+        if (session !== historyPages) return;
         const replyText = data.reply || "Here is what I found for you:";
 
         // Build HTML for the AI recommendations if returned
         let recsHtml = '';
         if (data.recommendations && data.recommendations.length > 0) {
             await recordRecommendations(data.recommendations, 'chat');
+            if (session !== historyPages) return;
             recsHtml = `<div class="recs-wrapper">${renderRecommendationCardsHtml(data.recommendations, 'chat')}</div>`;
         }
 
@@ -2690,6 +2722,7 @@ async function handleConciergeChat(userText) {
         }
 
     } catch (e) {
+        if (session !== historyPages) return;
         console.error("Concierge Chat Error:", e);
         appendChatBubble('bot', `<p style="color: var(--error);">Apologies, something went wrong on my end. Please try again!</p>`, true);
     } finally {
@@ -3075,7 +3108,7 @@ if ('serviceWorker' in navigator) {
             window.location.reload();
         });
 
-        navigator.serviceWorker.register('/sw.js?v=32')
+        navigator.serviceWorker.register('/sw.js?v=33')
             .then(reg => {
                 console.log('Service Worker registered successfully.', reg.scope);
 
