@@ -29,9 +29,15 @@ export function isSavedCheckin(saved, chosenAt) {
 }
 
 // Decide from the transaction's current document, never the rendered card.
-export function planPlaceChange(saved, payload, { feedback = false, chosenAt } = {}) {
+export function planPlaceChange(saved, payload, { feedback = false, chosenAt, fromWishlist = null } = {}) {
     if (saved.uid !== payload.uid) throw new Error('This place belongs to another account.');
     if (isSavedCheckin(saved, chosenAt)) return { result: 'saved' };
+
+    // A stale Saved card (including a retry after a lost acknowledgement)
+    // must not silently become a second visit.
+    if (fromWishlist && (saved.status !== 'wishlist' || ['place_id', 'name', 'address'].some(
+        key => fromWishlist[key] !== saved[key]
+    ))) return { result: 'changed_wishlist' };
 
     if (!saved.status || saved.status === 'visited') {
         if (payload.status === 'visited') return { create: payload };
@@ -43,6 +49,8 @@ export function planPlaceChange(saved, payload, { feedback = false, chosenAt } =
         // One record only holds one receipt. Keep the old order intact when
         // the form supplies a separate one, without widening its audience.
         if (payload.receipt && (saved.receipt || saved.order_items?.length || saved.total_amount != null)) {
+            // An unlinked second order cannot be retried safely from a one-shot page.
+            if (fromWishlist?.olderCard && !Number.isFinite(chosenAt)) return { result: 'existing_order' };
             return { create: { ...payload, circle_id: null } };
         }
 
