@@ -43,6 +43,10 @@
       "path": "js/saved-places.js"
     },
     {
+      "source": "public/js/history-pages.js",
+      "path": "js/history-pages.js"
+    },
+    {
       "source": "public/manifest.json",
       "path": "manifest.json"
     },
@@ -66,7 +70,8 @@
       "node",
       "--test",
       "scripts/places-new.test.mjs",
-      "scripts/saved-places.test.mjs"
+      "scripts/saved-places.test.mjs",
+      "scripts/history-pages.test.mjs"
     ],
     [
       "node",

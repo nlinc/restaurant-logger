@@ -447,6 +447,30 @@ body {
 }
 
 /* ===== Visit History ===== */
+.older-places {
+  margin: 0.75rem 0 1rem;
+  text-align: center;
+  color: var(--text-secondary);
+  font-size: 0.82rem;
+  line-height: 1.45;
+}
+
+.older-places button {
+  margin-top: 0.5rem;
+  min-height: 44px;
+  padding: 0.6rem 1rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--accent-glow);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.older-places button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.older-places button[aria-disabled="true"] { opacity: 0.7; cursor: wait; }
+
 .history-section {
   margin-bottom: 2rem;
 }

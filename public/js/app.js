@@ -1,12 +1,13 @@
 // Lincoln Eats — App Logic
-import { isSavedCheckin, matchesPendingVisit, personalAddress, planPlaceChange, sameBranch } from './saved-places.js?v=31';
+import { HistoryPages, LIVE_LIMIT } from './history-pages.js?v=32';
+import { isSavedCheckin, matchesPendingVisit, personalAddress, planPlaceChange, sameBranch } from './saved-places.js?v=32';
 import {
     db, auth, functions, googleProvider,
     collection, addDoc, doc, updateDoc, getDocsFromServer, runTransaction, serverTimestamp,
-    query, where, orderBy, limit, onSnapshot, getDocs,
+    query, where, orderBy, limit, startAfter, onSnapshot, getDocs,
     signInWithPopup, signInWithRedirect, getRedirectResult, signOut, onAuthStateChanged,
     httpsCallable, mapsApiKey
-} from './firebase-config.js?v=31';
+} from './firebase-config.js?v=32';
 import {
     autocompletePlaceToLocation,
     autocompletePlaceToSavedPlace,
@@ -14,7 +15,7 @@ import {
     createAutocompleteSelectionHandler,
     installLocalPlacesPreviewProvider,
     setAutocompleteLocationBias
-} from './places-new.js?v=31';
+} from './places-new.js?v=32';
 
 const isLocalUiPreview = ['localhost', '127.0.0.1'].includes(window.location.hostname)
     && new URLSearchParams(window.location.search).get('ui-preview') === '1';
@@ -110,6 +111,10 @@ let markers = [];
 let allPlaces = [];
 let currentView = 'feed';
 let historyUnsubscribe = null;
+let historyPages = null;
+let nearbyFilter = null;
+const olderHistory = document.getElementById('older-history');
+const olderWishlist = document.getElementById('older-wishlist');
 let currentFeedFilter = 'all';
 let tasteRadarChart = null;
 let aiChatHistoryData = [];
@@ -354,12 +359,30 @@ navItems.forEach(item => {
     });
 });
 
-document.querySelectorAll('.filter-chip').forEach(chip => {
-    chip.addEventListener('click', () => {
-        document.querySelectorAll('.filter-chip').forEach(c => c.classList.remove('active'));
-        chip.classList.add('active');
-        const filter = chip.dataset.filter;
-        renderWishlist(allPlaces.filter(p => p.status === 'wishlist'), filter);
+const wishlistFilters = document.querySelectorAll('.wishlist-filters [data-filter]');
+
+function selectWishlistFilter(filter) {
+    wishlistFilters.forEach(chip => chip.classList.toggle('active', chip.dataset.filter === filter));
+    nearbyFilter = filter === 'nearby' ? { position: null } : null;
+}
+
+wishlistFilters.forEach(chip => {
+    chip.addEventListener('click', async () => {
+        selectWishlistFilter(chip.dataset.filter);
+        const request = nearbyFilter;
+        renderOlderControls();
+        if (request) {
+            try {
+                const position = await getUserLocation();
+                if (nearbyFilter !== request) return;
+                request.position = position;
+            } catch {
+                if (nearbyFilter !== request) return;
+                selectWishlistFilter('all');
+                showToast('Could not get location for filtering', 'error');
+            }
+        }
+        renderPersonalWishlist();
     });
 });
 
@@ -681,6 +704,20 @@ function resetUserScopedClientState() {
     scannedReceiptData = null;
     tags = [];
     allPlaces = [];
+    historyPages = null;
+    currentCircle = null;
+    if (circlePlacesUnsubscribe) {
+        circlePlacesUnsubscribe();
+        circlePlacesUnsubscribe = null;
+    }
+    selectWishlistFilter('all');
+    currentFeedFilter = 'all';
+    document.querySelectorAll('[data-feed-filter]').forEach(chip => {
+        chip.classList.toggle('active', chip.dataset.feedFilter === 'all');
+    });
+    historySection.querySelectorAll('.visit-card').forEach(card => card.remove());
+    wishlistSection.querySelectorAll('.visit-card').forEach(card => card.remove());
+    renderOlderControls();
     circlePlaces = [];
     aiChatHistoryData = [];
     pendingChoiceSavePromise = null;
@@ -1157,8 +1194,22 @@ async function handleSave(status) {
             return false;
         }
         const saved = await writeSavedPlace(payload, place.id || linked?.saved_place_id,
-            linked ? { chosenAt: linked.chosen_at } : {});
+            { chosenAt: linked?.chosen_at, fromWishlist: place.status === 'wishlist' ? place : null });
         if (formSave !== attempt || currentUser?.uid !== payload.uid) return false;
+        if (saved.result === 'existing_order') {
+            showToast('This saved place has an order. Search for the restaurant to log a separate receipt.', 'info');
+            return false;
+        }
+        if (saved.result === 'changed_wishlist') {
+            historyPages?.older.delete(place.id);
+            if (selectedPlace === place) {
+                selectedPlace = null;
+                searchInput.value = '';
+            }
+            renderPersonalWishlist();
+            showToast('That saved place changed. Check your history before logging again.', 'info');
+            return false;
+        }
         if (saved.result && saved.result !== 'saved') {
             showToast(saved.result === 'already_visited'
                 ? 'You already logged this place.' : 'That place is already on your wishlist.', 'info');
@@ -1202,10 +1253,11 @@ function applySavedPlaceLocally(id, payload) {
     if (!id) return;
 
     const existingIndex = allPlaces.findIndex(place => place.id === id);
+    historyPages?.older.delete(id);
     const savedPlace = {
         ...(existingIndex >= 0 ? allPlaces[existingIndex] : {}),
-        id,
         ...payload,
+        id,
         _localSavedAt: Date.now()
     };
 
@@ -1218,26 +1270,95 @@ function applySavedPlaceLocally(id, payload) {
 // ===== Visit History =====
 function listenToHistory() {
     if (historyUnsubscribe) historyUnsubscribe();
-
+    const pages = new HistoryPages(currentUser.uid);
+    historyPages = pages;
     const q = query(
-        collection(db, "saved_places"),
-        where("uid", "==", currentUser.uid),
-        orderBy("visited_at", "desc"),
-        limit(100)
+        collection(db, 'saved_places'),
+        where('uid', '==', pages.uid),
+        orderBy('visited_at', 'desc'),
+        limit(LIVE_LIMIT)
     );
 
-    historyUnsubscribe = onSnapshot(q, (snapshot) => {
-        allPlaces = [];
-        snapshot.forEach(doc => {
-            allPlaces.push({ id: doc.id, ...doc.data() });
-        });
-
+    let initial = true;
+    historyUnsubscribe = onSnapshot(q, { includeMetadataChanges: true }, snapshot => {
+        if (pages !== historyPages) return;
+        const version = pages.version;
+        pages.receiveLive(snapshot);
+        if (!initial && version === pages.version && !snapshot.docChanges().length) {
+            renderOlderControls();
+            return;
+        }
+        initial = false;
+        allPlaces = snapshot.docs.map(doc => ({ ...doc.data(), id: doc.id }))
+            .filter(row => row.uid === pages.uid);
         updateViews();
-    }, (error) => {
-        console.error("History listener error:", error);
+    }, error => {
+        if (pages !== historyPages) return;
+        pages.ready = false;
+        pages.version++;
+        renderOlderControls();
+        console.error('History listener error:', error);
         showToast(`Failed to load history: ${error.message}`, 'error');
     });
 }
+
+function personalRows() {
+    return historyPages ? historyPages.visible(allPlaces) : allPlaces;
+}
+
+function renderOlderControls() {
+    const pages = historyPages;
+    for (const group of [olderHistory, olderWishlist]) {
+        const saved = group === olderWishlist;
+        const filtered = saved ? nearbyFilter : currentCircle && currentFeedFilter === 'circle';
+        const status = group.querySelector('p');
+        const button = group.querySelector('button');
+        group.hidden = !!filtered || !(pages?.cursor || pages?.lastPage || (pages && !pages.ready));
+        if (group.hidden) {
+            status.textContent = '';
+            continue;
+        }
+        const kind = saved ? 'saved places' : 'visits';
+        let message = 'Check up to 25 older records from your account.';
+        if (pages.loading) message = 'Checking older places…';
+        else if (!pages.ready) message = 'Reconnect or wait for your history to sync to check older places.';
+        else if (pages.error) message = 'Could not load older places. Check your connection and retry.';
+        else if (pages.reset) message = 'Recent places changed. Load older places again to refresh this list.';
+        else if (pages.lastPage) {
+            const count = saved ? pages.lastPage.saved : pages.lastPage.visits;
+            message = count ? `Older ${kind} added: ${count}.` : `No ${kind} in this group.`;
+            if (!pages.cursor) message += ' You’ve reached the end of your records.';
+        }
+        if (status.textContent !== message) status.textContent = message;
+        button.hidden = !pages.cursor;
+        button.setAttribute('aria-disabled', String(!pages.ready || pages.loading));
+        button.textContent = pages.error ? 'Retry older places' : 'Load older places';
+    }
+}
+
+async function loadOlderPlaces(event) {
+    const group = event.currentTarget.parentElement;
+    const pages = historyPages;
+    if (!pages || group.hidden || !pages.ready || !pages.cursor || pages.loading) return;
+    const button = event.currentTarget;
+    const pending = pages.load((uid, cursor, size) => getDocsFromServer(query(
+        collection(db, 'saved_places'), where('uid', '==', uid),
+        orderBy('visited_at', 'desc'), startAfter(cursor), limit(size)
+    )));
+    renderOlderControls();
+    const loaded = await pending;
+    if (pages !== historyPages) return;
+    const focused = document.activeElement === button;
+    if (loaded) {
+        renderHistoryFeed();
+        if (!nearbyFilter) renderPersonalWishlist();
+    }
+    renderOlderControls();
+    if (focused && button.hidden && !group.hidden) group.querySelector('p').focus({ preventScroll: true });
+}
+
+olderHistory.querySelector('button').addEventListener('click', loadOlderPlaces);
+olderWishlist.querySelector('button').addEventListener('click', loadOlderPlaces);
 
 // History is limited to 100 rows. Resolve a missing match by owner + place,
 // never by a circle member's card or an unscoped restaurant search.
@@ -1274,6 +1395,7 @@ async function writeSavedPlace(payload, savedId, options = {}) {
     return runTransaction(db, async transaction => {
         const snapshot = await transaction.get(ref);
         const saved = snapshot.data();
+        if (options.fromWishlist && !matchesSavedPlace(saved, payload)) return { result: 'changed_wishlist' };
         if (currentUser?.uid !== uid || !matchesSavedPlace(saved, payload)) {
             throw new Error('Saved place or account changed.');
         }
@@ -1320,7 +1442,7 @@ function updateViews() {
     }
 
     renderHistoryFeed();
-    renderWishlist(wishlist);
+    renderPersonalWishlist();
     renderProfile(allPlaces);
     renderRecommendationPrompt(visited, wishlist);
     renderRecommendationHistory();
@@ -1331,6 +1453,8 @@ function updateViews() {
 }
 
 function renderCardActions(name, lat, lng, placeId = '', address = '', decisionMode = false) {
+    // Older rows can predate numeric coordinate validation.
+    if (!Number.isFinite(Number(lat)) || !Number.isFinite(Number(lng))) lat = lng = null;
     const queryText = [name, address].filter(Boolean).join(' ');
     const encodedQuery = encodeURIComponent(queryText || name);
     const encodedName = encodeURIComponent(name);
@@ -1414,7 +1538,9 @@ function renderBranchAddress(place) {
 function renderHistoryFeed() {
     historySection.querySelectorAll('.visit-card').forEach(c => c.remove());
 
-    const myVisits = allPlaces.filter(p => (!p.status || p.status === 'visited') && p.uid === currentUser.uid);
+    renderOlderControls();
+    const personal = personalRows();
+    const myVisits = personal.filter(p => (!p.status || p.status === 'visited') && p.uid === currentUser.uid);
     const circleVisits = circlePlaces.filter(p => (!p.status || p.status === 'visited') && p.uid);
 
     const mergedMap = new Map();
@@ -1444,6 +1570,10 @@ function renderHistoryFeed() {
     visits.sort((a, b) => getPlaceTime(b) - getPlaceTime(a));
 
     if (visits.length === 0) {
+        emptyState.querySelector('p').textContent = !olderHistory.hidden
+            ? 'No visits in the loaded records.'
+            : currentCircle && currentFeedFilter === 'circle' ? 'No Circle visits here yet.'
+                : 'No visits logged yet. Use “Log a place” above whenever you want to remember one.';
         emptyState.style.display = 'block';
         return;
     }
@@ -1501,8 +1631,9 @@ function renderHistoryFeed() {
         // Stats are only relevant for personal visits
         let repeatHtml = '';
         if (isMine) {
-            const visitStats = getRestaurantVisitStats(visit);
-            repeatHtml = visitStats.count > 1 ? `<span class="visit-count-pill">${visitStats.count} visits</span>` : '';
+            const visitStats = getRestaurantVisitStats(visit, personal);
+            const countLabel = olderHistory.hidden ? 'visits' : 'visits loaded';
+            repeatHtml = visitStats.count > 1 ? `<span class="visit-count-pill">${visitStats.count} ${countLabel}</span>` : '';
         }
 
         card.innerHTML = `
@@ -1525,38 +1656,27 @@ function renderHistoryFeed() {
     });
 }
 
-function getRestaurantVisitStats(place) {
-    const visits = allPlaces.filter(saved => saved.uid === place.uid
+function getRestaurantVisitStats(place, personal) {
+    const visits = personal.filter(saved => saved.uid === place.uid
         && (!saved.status || saved.status === 'visited') && sameBranch(saved, place));
     return { count: visits.length };
 }
 
-function renderWishlist(places, filter = 'all') {
+function renderPersonalWishlist() {
+    renderOlderControls();
+    if (nearbyFilter && !nearbyFilter.position) return;
+    const rows = nearbyFilter ? allPlaces : personalRows();
+    renderWishlist(rows.filter(p => p.status === 'wishlist'), nearbyFilter?.position);
+}
+
+function renderWishlist(places, position) {
     wishlistSection.querySelectorAll('.visit-card').forEach(c => c.remove());
-    const empty = wishlistSection.querySelector('.empty-state');
-
-    let filtered = [...places];
-
-    if (filter === 'nearby') {
-        getUserLocation().then(pos => {
-            const userLat = pos.coords.latitude;
-            const userLng = pos.coords.longitude;
-            
-            filtered = places.filter(p => {
-                if (!p.lat || !p.lng) return false;
-                const dist = calculateDistance(userLat, userLng, p.lat, p.lng);
-                return dist < milesToKm(10);
-            });
-
-            renderWishlistCards(filtered);
-        }).catch(() => {
-            showToast('Could not get location for filtering', 'error');
-            renderWishlistCards(places);
-        });
-        return;
+    if (position) {
+        const { latitude, longitude } = position.coords;
+        places = places.filter(p => p.lat && p.lng &&
+            calculateDistance(latitude, longitude, p.lat, p.lng) < milesToKm(10));
     }
-
-    renderWishlistCards(filtered);
+    renderWishlistCards(places);
 }
 
 function renderRecommendationPrompt(visited, wishlist) {
@@ -1623,7 +1743,12 @@ function renderWishlistCards(places) {
     places = places.filter(place => currentUser && place.uid === currentUser.uid);
     const empty = wishlistSection.querySelector('.empty-state');
     if (places.length === 0) {
-        if (empty) empty.style.display = 'block';
+        if (empty) {
+            empty.querySelector('p').textContent = nearbyFilter ? 'No saved places nearby in recent records.'
+                : !olderWishlist.hidden ? 'No saved places in the loaded records.'
+                    : 'Nothing saved yet. Save one of your picks to keep it handy.';
+            empty.style.display = 'block';
+        }
         return;
     }
 
@@ -1635,14 +1760,14 @@ function renderWishlistCards(places) {
 
         const tagsHtml = (place.tags || []).map(t => `<span class="visit-tag">${escapeHtml(t)}</span>`).join('');
         const meta = [
-            place.google_rating ? `⭐ ${place.google_rating}` : '',
-            place.price_level ? '💰'.repeat(place.price_level) : ''
+            place.google_rating ? `⭐ ${escapeHtml(place.google_rating)}` : '',
+            place.price_level > 0 && place.price_level <= 4 ? '💰'.repeat(place.price_level) : ''
         ].filter(Boolean).join(' • ');
 
         card.innerHTML = `
             <div class="visit-card-header">
                 <span class="visit-card-name">${escapeHtml(place.name)}</span>
-                <button class="log-this-btn" data-id="${place.id}">Log Visit</button>
+                <button class="log-this-btn">Log Visit</button>
             </div>
             ${renderBranchAddress(place)}
             ${meta ? `<div class="visit-card-stars" style="color: var(--text-muted); font-size: 0.75rem;">${meta}</div>` : ''}
@@ -1651,10 +1776,13 @@ function renderWishlistCards(places) {
             ${renderCardActions(place.name, place.lat, place.lng, place.place_id, place.address)}
         `;
 
-        card.querySelector('.log-this-btn').addEventListener('click', () => {
+        const logButton = card.querySelector('.log-this-btn');
+        logButton.dataset.id = place.id;
+        logButton.addEventListener('click', () => {
+            if (!card.isConnected || place.uid !== currentUser?.uid) return;
             invalidateRestaurantSelection();
             searchInput.value = place.name;
-            selectedPlace = { ...place };
+            selectedPlace = { ...place, olderCard: historyPages?.older.has(place.id) };
             switchView('feed');
             quickLogPanel.open = true;
             searchInput.focus();
@@ -2605,6 +2733,7 @@ const circlesCard = document.getElementById('circles-card');
 
 function listenToCircle() {
     if (circleUnsubscribe) circleUnsubscribe();
+    const session = historyPages;
 
     const q = query(
         collection(db, "circles"),
@@ -2613,7 +2742,9 @@ function listenToCircle() {
     );
 
     circleUnsubscribe = onSnapshot(q, (snapshot) => {
+        if (session !== historyPages) return;
         if (snapshot.empty) {
+            circlePlaces = [];
             currentCircle = null;
             renderCirclesUI();
             renderHistoryFeed();
@@ -2644,10 +2775,13 @@ function listenToCirclePlaces() {
         where("circle_id", "==", currentCircle.id)
     );
 
+    const session = historyPages;
+    const circleId = currentCircle.id;
     circlePlacesUnsubscribe = onSnapshot(q, (snapshot) => {
+        if (session !== historyPages || circleId !== currentCircle?.id) return;
         circlePlaces = [];
         snapshot.forEach(doc => {
-            circlePlaces.push({ id: doc.id, ...doc.data() });
+            circlePlaces.push({ ...doc.data(), id: doc.id });
         });
 
         updateMarkers();
@@ -2941,7 +3075,7 @@ if ('serviceWorker' in navigator) {
             window.location.reload();
         });
 
-        navigator.serviceWorker.register('/sw.js?v=31')
+        navigator.serviceWorker.register('/sw.js?v=32')
             .then(reg => {
                 console.log('Service Worker registered successfully.', reg.scope);
 
