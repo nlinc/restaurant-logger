@@ -6,8 +6,8 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <title>Lincoln Eats — Food, Decided</title>
     <meta name="description" content="Get three nearby restaurant picks matched to your mood, then teach Lincoln your taste with one-tap feedback.">
-    <meta name="theme-color" content="#0a0a0a">
-    <link rel="stylesheet" href="css/styles.css?v=33">
+    <meta name="theme-color" content="#0e1c25">
+    <link rel="stylesheet" href="css/styles.css?v=34">
     <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png">
     
     <!-- PWA Configurations -->
@@ -22,7 +22,7 @@
 <body>
     <!-- Auth Screen -->
     <div id="auth-screen" class="auth-screen">
-        <div class="logo">🍽️</div>
+        <div class="logo"><svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 17h20M4 20h16M5 14a7 7 0 0114 0M12 2v2M3 6l2 2m14 0 2-2"/></svg></div>
         <h1>Lincoln Eats</h1>
         <p>Three nearby picks for right now, personalized to your taste.</p>
         <button id="google-sign-in" class="google-sign-in-btn">
@@ -37,7 +37,7 @@
         <!-- Header -->
         <header class="app-header">
             <div class="brand">
-                <span>🍽️</span>
+                <span><svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 17h20M4 20h16M5 14a7 7 0 0114 0M12 2v2M3 6l2 2m14 0 2-2"/></svg></span>
                 <h1>Lincoln Eats</h1>
             </div>
             <div style="position: relative;">
@@ -54,40 +54,43 @@
         <!-- View: Home (Decision + Quick Log + History) -->
         <main id="view-feed" class="app-view active">
             <section class="decision-hero" aria-labelledby="decision-title">
-                <p class="decision-eyebrow" id="decision-eyebrow">Dinner, decided</p>
-                <h2 id="decision-title">Where should we eat?</h2>
-                <p class="decision-copy" id="next-pick-copy">Choose the vibe. Lincoln will find up to three verified nearby dinner options in under 30 seconds.</p>
+                <div class="sunset">
+                    <div class="panorama"><canvas id="city" aria-hidden="true"></canvas><span>City illustration</span></div>
+                    <div class="planner">
+                        <p class="decision-eyebrow" id="decision-eyebrow">Dinner, decided</p>
+                        <h2 id="decision-title">Where to <em>eat?</em></h2>
+                        <p class="decision-copy" id="next-pick-copy">Choose the vibe. Lincoln will find up to three verified nearby dinner options in under 30 seconds.</p>
 
-                <span class="decision-step-label">1 · What are you looking for?</span>
-                <div class="meal-options" id="meal-options" aria-label="Meal" role="group">
-                    <button class="meal-chip" data-meal="breakfast" aria-pressed="false">🍳 Breakfast</button>
-                    <button class="meal-chip" data-meal="lunch" aria-pressed="false">🥪 Lunch</button>
-                    <button class="meal-chip active" data-meal="dinner" aria-pressed="true">🍽️ Dinner</button>
-                </div>
+                        <div class="meal-options" id="meal-options" aria-label="Meal" role="group">
+                            <button class="meal-chip" data-meal="breakfast" aria-pressed="false">Breakfast</button>
+                            <button class="meal-chip" data-meal="lunch" aria-pressed="false">Lunch</button>
+                            <button class="meal-chip active" data-meal="dinner" aria-pressed="true">Dinner</button>
+                        </div>
 
-                <span class="decision-step-label">2 · What’s the vibe?</span>
-                <div class="occasion-options" id="occasion-options" aria-label="Dining vibe" role="group">
-                    <button class="occasion-chip active" data-vibe="anything" aria-pressed="true">✨ Anything</button>
-                    <button class="occasion-chip" data-vibe="casual" aria-pressed="false">👟 Casual</button>
-                    <button class="occasion-chip" data-vibe="cozy" aria-pressed="false">🕯️ Cozy</button>
-                    <button class="occasion-chip" data-vibe="quick" aria-pressed="false">⚡ Quick</button>
-                    <button class="occasion-chip" data-vibe="treat" aria-pressed="false">🥂 Treat</button>
-                </div>
+                        <div class="occasion-options" id="occasion-options" aria-label="Dining vibe" role="group">
+                            <button class="occasion-chip active" data-vibe="anything" aria-pressed="true">Anything</button>
+                            <button class="occasion-chip" data-vibe="casual" aria-pressed="false">Casual</button>
+                            <button class="occasion-chip" data-vibe="cozy" aria-pressed="false">Cozy</button>
+                            <button class="occasion-chip" data-vibe="quick" aria-pressed="false">Quick</button>
+                            <button class="occasion-chip" data-vibe="treat" aria-pressed="false">Treat</button>
+                        </div>
 
-                <div class="decision-location" role="status" aria-live="polite">
-                    <span id="decision-location-status">📍 Location checked when you find picks</span>
-                    <button id="change-location-btn" type="button">Change</button>
-                </div>
+                        <div class="decision-location" role="status" aria-live="polite">
+                            <span id="decision-location-status">📍 Location checked when you find picks</span>
+                            <button id="change-location-btn" type="button">Change</button>
+                        </div>
 
-                <div class="home-primary-actions">
-                    <button id="get-recommendation-btn" class="decision-primary">Find dinner picks</button>
-                    <button id="open-quick-log-btn" class="decision-log-primary" type="button" aria-controls="quick-log-panel">＋ Log a place</button>
-                </div>
-                <div class="decision-secondary-actions">
-                    <button id="toggle-preferences-btn" class="text-action-btn" aria-expanded="false" aria-controls="preference-panel">Tune my picks</button>
-                    <button id="open-concierge-btn" class="text-action-btn">Ask for something specific</button>
-                </div>
+                        <div class="home-primary-actions">
+                            <button id="get-recommendation-btn" class="decision-primary">Find dinner picks</button>
+                            <button id="open-quick-log-btn" class="decision-log-primary" type="button" aria-controls="quick-log-panel">＋ Log a visit</button>
+                        </div>
+                        <div class="decision-secondary-actions">
+                            <button id="toggle-preferences-btn" class="text-action-btn" aria-expanded="false" aria-controls="preference-panel">Tune my picks</button>
+                            <button id="open-concierge-btn" class="text-action-btn">Ask Lincoln ↗</button>
+                        </div>
 
+                    </div>
+                </div>
                 <div id="preference-panel" class="preference-panel" hidden>
                     <div class="preference-heading">
                         <div>
@@ -140,15 +143,15 @@
                     <button id="save-preferences-btn" class="preference-save-btn">Use these preferences</button>
                 </div>
 
-                <div id="home-recommendations" class="recommendation-list" aria-live="polite"></div>
+                <div id="home-recommendations" tabindex="-1" class="recommendation-list" aria-live="polite"></div>
                 <div id="recommendation-history" class="recommendation-history"></div>
             </section>
 
-            <section id="pending-checkin" class="pending-checkin" hidden aria-live="polite"></section>
+            <section id="pending-checkin" tabindex="-1" class="pending-checkin" hidden aria-live="polite"></section>
 
             <details class="quick-log-panel" id="quick-log-panel">
                 <summary>
-                    <span><strong>Log a place</strong> Past visit, photo, or PDF receipt.</span>
+                    <span><strong>Log a visit</strong> Past visit, photo, or PDF receipt.</span>
                     <span class="quick-log-plus" aria-hidden="true">＋</span>
                 </summary>
                 <div class="quick-log-content">
@@ -161,6 +164,7 @@
                         <div class="form-group">
                             <label for="restaurant-search">Restaurant</label>
                             <gmp-place-autocomplete id="restaurant-search" aria-label="Restaurant" placeholder="Search for a place..."></gmp-place-autocomplete>
+                            <p id="log-branch"></p>
                         </div>
 
                         <div class="form-group">
@@ -201,6 +205,45 @@
                 </div>
             </details>
 
+            <section id="atlas" aria-labelledby="atlas-title" tabindex="-1">
+                <div class="atlas-heading">
+                    <div>
+                        <p class="decision-eyebrow">Recent visits &amp; saves</p>
+                        <h2 id="atlas-title">Your dining <em>atlas</em></h2>
+                    </div>
+                    <button id="rediscover" type="button">Next ↦</button>
+                </div>
+                <div class="atlas-tools">
+                    <div role="group" aria-label="Show memories" id="atlas-filters">
+                        <button data-kind="all" aria-pressed="true">All</button>
+                        <button data-kind="love" aria-pressed="false">♡ Loved</button>
+                        <button data-kind="saved" aria-pressed="false">Saved</button>
+                    </div>
+                    <input type="search" id="atlas-search" placeholder="Search places, notes, dishes…" aria-label="Search recent places, notes, tags and dishes" autocomplete="off">
+                </div>
+                <div class="atlas-body">
+                    <div class="atlas-chart">
+                        <div id="plot" role="group" aria-label="Relative positions, north up"></div>
+                        <svg id="shop" aria-hidden="true" viewBox="0 0 66 64" hidden>
+                            <path fill="#0e1528" d="M3 50 36 38 65 49 32 63Z"/>
+                            <path fill="#ac5443" d="M6 19 42 25V56L6 46Z"/>
+                            <path fill="#582c3b" d="M42 25 60 15V45L42 56Z"/>
+                            <path fill="#ffb052" d="M10 29 38 36V51L10 43Z"/>
+                            <path fill="#fff5a3" d="M11 33 36 39V46L11 40ZM45 33 54 27V42L45 47Z"/>
+                            <path stroke="#502841" stroke-width="2" d="M16 32V46M24 32V49M32 34V50"/>
+                            <path fill="#fff0ab" d="M8 17 42 25 39 38 1 29Z"/>
+                            <path fill="#df5040" d="M8 17 14 19 9 31 1 29ZM20 20 26 22 22 34 15 32ZM33 23 42 25 39 38 29 35Z"/>
+                            <path fill="#332b40" stroke="#ee9661" stroke-width="2" d="M5 16 25 5 61 14 42 25Z"/>
+                            <path fill="#956055" d="M14 15 26 9 52 15 41 21Z"/>
+                            <path stroke="#ffb65c" stroke-width="3" d="M19 9V2M39 14V7"/>
+                        </svg>
+                        <p id="plot-key"></p>
+                    </div>
+                    <div id="memory" tabindex="-1" aria-live="polite" aria-atomic="true"></div>
+                    <div id="atlas-list" role="group" aria-label="Matching visits and saves"></div>
+                </div>
+            </section>
+
             <!-- Combined History / Activity Feed -->
             <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.75rem; margin-top: 1.5rem;">
                 <p class="section-title" style="margin-bottom: 0;" id="history-section-title">Activity Feed</p>
@@ -212,8 +255,8 @@
             </div>
             <section class="history-section" id="history-section">
                 <div class="empty-state" id="empty-state">
-                    <span class="icon">📍</span>
-                    <p>No visits logged yet.<br>Use “Log a place” above whenever you want to remember one.</p>
+                    <span class="icon"><svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 6l7-3 6 3 7-3v15l-7 3-6-3-7 3zM9 3v15m6-12v15"/></svg></span>
+                    <p>No visits logged yet.<br>Use “Log a visit” above whenever you want to remember one.</p>
                 </div>
             </section>
             <div class="older-places" id="older-history" hidden>
@@ -249,7 +292,7 @@
             </div>
             <section class="wishlist-section" id="wishlist-section">
                 <div class="empty-state">
-                    <span class="icon">🔖</span>
+                    <span class="icon"><svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 3h14v18l-7-5-7 5z"/></svg></span>
                     <p>Nothing saved yet.<br>Save one of your picks to keep it handy.</p>
                 </div>
             </section>
@@ -273,19 +316,23 @@
         <!-- Bottom Navigation -->
         <nav class="bottom-nav">
             <button class="nav-item active" data-view="feed">
-                <span class="icon">🏠</span>
+                <span class="icon"><svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 10l9-7 9 7v11h-6v-7H9v7H3z"/></svg></span>
                 <span class="label">Home</span>
             </button>
+            <button class="nav-item" id="atlas-link" aria-controls="atlas">
+                <span class="icon"><svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.65" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="m16 7-2 7-6 3 2-7z"/></svg></span>
+                <span class="label">Atlas</span>
+            </button>
             <button class="nav-item" data-view="map">
-                <span class="icon">📍</span>
+                <span class="icon"><svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 6l7-3 6 3 7-3v15l-7 3-6-3-7 3zM9 3v15m6-12v15"/></svg></span>
                 <span class="label">Map</span>
             </button>
             <button class="nav-item" data-view="wishlist">
-                <span class="icon">🔖</span>
+                <span class="icon"><svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 3h14v18l-7-5-7 5z"/></svg></span>
                 <span class="label">Saved</span>
             </button>
             <button class="nav-item" data-view="profile">
-                <span class="icon">👤</span>
+                <span class="icon"><svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 8a5 5 0 11-10 0 5 5 0 0110 0M3 21q1-6 9-6t9 6"/></svg></span>
                 <span class="label">Profile</span>
             </button>
         </nav>
@@ -336,7 +383,7 @@
     </div>
 
     <!-- Toast -->
-    <div id="toast" class="toast"></div>
+    <div role="status" id="toast" class="toast"></div>
 
     <aside id="app-update-banner" class="app-update-banner" role="status" aria-live="polite" hidden>
         <div>
@@ -355,7 +402,7 @@
         });
     </script>
     <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
-    <script type="module" src="js/app.js?v=33"></script>
+    <script type="module" src="js/app.js?v=34"></script>
 </body>
 
 </html>
