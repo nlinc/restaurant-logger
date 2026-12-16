@@ -63,6 +63,7 @@ bundler, or framework unless explicitly asked. `chart.js` is loaded via a plain
 
 - App entry: `public/index.html` — 4 views swapped by `data-view` (Home, Map, Saved, Profile), plus the Auth screen, the AI concierge modal, and a toast. `data-view="feed"` remains the internal key for Home.
 - Main client logic: `public/js/app.js` (~2,800 lines) — auth, the decision-first recommendation flow, per-user device-local taste preferences and pending check-in, Firestore CRUD for `saved_places`, Places Autocomplete, receipt scan flow, AI concierge chat, map rendering, profile dashboard/charts, Dining Circles (create/join/leave), and the `escapeHtml()` helper.
+- Dining atlas: `public/js/atlas.js` filters only the current user's recent live records and projects finite positions north up. Preserve individual visit IDs and list access for overlapping or unknown positions. `public/js/evening.js` paints fictional illustrations, never place evidence. Verify filter, note/dish search, pin/list focus, account reset, exact branch revisit and reduced motion with synthetic records.
 - Places adapters: `public/js/places-new.js` for browser autocomplete and `functions/places-new.js` for server Text Search. `scripts/places-new.test.mjs` provides provider-free request/response, normalization, failure, and race regressions.
 - Firebase client config + re-exported Firestore/Auth/Functions helpers: `public/js/firebase-config.js`
 - Styles: `public/css/styles.css` (plain CSS, no preprocessor)
@@ -82,7 +83,7 @@ There is no build step. Before declaring done:
 ```sh
 node --check public/js/app.js       # syntax-check the client bundle
 node --check functions/index.js     # syntax-check the Cloud Functions
-node --test scripts/places-new.test.mjs scripts/saved-places.test.mjs scripts/history-pages.test.mjs  # provider-free client checks
+node --test scripts/places-new.test.mjs scripts/saved-places.test.mjs scripts/history-pages.test.mjs scripts/atlas.test.mjs  # provider-free client checks
 ```
 
 Then verify manually and state exactly what you exercised:
@@ -107,8 +108,8 @@ Then verify manually and state exactly what you exercised:
   phone widths. Live Google requests and Cloud/API-key changes belong to a
   separately authorized rollout smoke test.
 - If you touch `public/css/styles.css` or `public/js/app.js`, bump the cache-buster:
-  the `?v=N` query params in `public/index.html` (`css/styles.css?v=33`,
-  `js/app.js?v=33`) AND `CACHE_NAME` in `public/sw.js` (`lincoln-eats-v33`) must move
+  the `?v=N` query params in `public/index.html` (`css/styles.css?v=34`,
+  `js/app.js?v=34`) AND `CACHE_NAME` in `public/sw.js` (`lincoln-eats-v34`) must move
   together, or phones will keep serving the stale cached version.
 
 Never claim the work is complete without doing this loop and reporting what you

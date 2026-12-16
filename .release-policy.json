@@ -47,6 +47,14 @@
       "path": "js/history-pages.js"
     },
     {
+      "source": "public/js/atlas.js",
+      "path": "js/atlas.js"
+    },
+    {
+      "source": "public/js/evening.js",
+      "path": "js/evening.js"
+    },
+    {
       "source": "public/manifest.json",
       "path": "manifest.json"
     },
@@ -64,6 +72,11 @@
     [
       "node",
       "--check",
+      "public/js/evening.js"
+    ],
+    [
+      "node",
+      "--check",
       "functions/index.js"
     ],
     [
@@ -71,7 +84,8 @@
       "--test",
       "scripts/places-new.test.mjs",
       "scripts/saved-places.test.mjs",
-      "scripts/history-pages.test.mjs"
+      "scripts/history-pages.test.mjs",
+      "scripts/atlas.test.mjs"
     ],
     [
       "node",

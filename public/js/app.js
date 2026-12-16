@@ -1,13 +1,15 @@
+import { memories, positions, located } from './atlas.js?v=34';
+import { paintCity, paintPrint } from './evening.js?v=34';
 // Lincoln Eats — App Logic
-import { HistoryPages, LIVE_LIMIT } from './history-pages.js?v=33';
-import { canHighlightPrice, isSavedCheckin, matchesPendingVisit, personalAddress, planPlaceChange, recommendationPrice, recommendationReason, sameBranch } from './saved-places.js?v=33';
+import { HistoryPages, LIVE_LIMIT } from './history-pages.js?v=34';
+import { canHighlightPrice, isSavedCheckin, matchesPendingVisit, personalAddress, planPlaceChange, recommendationPrice, recommendationReason, sameBranch } from './saved-places.js?v=34';
 import {
     db, auth, functions, googleProvider,
     collection, addDoc, doc, updateDoc, getDocsFromServer, runTransaction, serverTimestamp,
     query, where, orderBy, limit, startAfter, onSnapshot, getDocs,
     signInWithPopup, signInWithRedirect, getRedirectResult, signOut, onAuthStateChanged,
     httpsCallable, mapsApiKey
-} from './firebase-config.js?v=33';
+} from './firebase-config.js?v=34';
 import {
     autocompletePlaceToLocation,
     autocompletePlaceToSavedPlace,
@@ -15,7 +17,7 @@ import {
     createAutocompleteSelectionHandler,
     installLocalPlacesPreviewProvider,
     setAutocompleteLocationBias
-} from './places-new.js?v=33';
+} from './places-new.js?v=34';
 
 const isLocalUiPreview = ['localhost', '127.0.0.1'].includes(window.location.hostname)
     && new URLSearchParams(window.location.search).get('ui-preview') === '1';
@@ -77,7 +79,7 @@ const visitCheckinPlace = document.getElementById('visit-checkin-place');
 const pendingCheckin = document.getElementById('pending-checkin');
 const quickLogPanel = document.getElementById('quick-log-panel');
 
-const navItems = document.querySelectorAll('.nav-item');
+const navItems = document.querySelectorAll('.nav-item[data-view]');
 const appViews = document.querySelectorAll('.app-view');
 
 const aiFab = document.getElementById('ai-fab');
@@ -136,6 +138,188 @@ let formSave = null;
 let receiptScan = null;
 const recommendationCache = new Map();
 const MAX_PRECISE_LOCATION_METERS = 805;
+
+// ===== Personal dining atlas =====
+const atlas = document.getElementById('atlas');
+const atlasSearch = document.getElementById('atlas-search');
+const atlasFilters = document.getElementById('atlas-filters');
+const atlasList = document.getElementById('atlas-list');
+const memory = document.getElementById('memory');
+const plot = document.getElementById('plot');
+const rediscover = document.getElementById('rediscover');
+let atlasFilter = 'all';
+let atlasRows = [];
+let memoryId = null;
+const shop = document.getElementById('shop');
+
+const atlasLink = document.getElementById('atlas-link');
+atlasLink.addEventListener('click', () => {
+    switchView('feed');
+    reveal(atlas);
+});
+
+function reveal(element) {
+    element.focus({ preventScroll: true });
+    element.scrollIntoView({ block: 'start', behavior: scrollBehavior() });
+}
+
+function scrollBehavior() {
+    return matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth';
+}
+
+function renderAtlas() {
+    const focused = atlasList.contains(document.activeElement);
+    const reading = memory.contains(document.activeElement) && memory !== document.activeElement;
+    atlasRows = memories(allPlaces, currentUser?.uid, atlasFilter, atlasSearch.value);
+    if (!atlasRows.some(row => row.id === memoryId)) memoryId = atlasRows[0]?.id ?? null;
+    atlasFilters.querySelectorAll('button').forEach(button => {
+        button.setAttribute('aria-pressed', String(button.dataset.kind === atlasFilter));
+    });
+    rediscover.disabled = atlasRows.length < 2;
+    atlasList.innerHTML = atlasRows.map((row, index) => `
+        <button data-index="${index}">
+            <b>${index+1}</b>
+            <span>${escapeHtml(row.name)}
+                <small>${escapeHtml(row.address || 'Address unknown')}${located(row) ? '' : ' · Position unknown'}</small>
+                <small>${escapeHtml(memoryCaption(row))}</small>
+            </span>
+        </button>`).join('');
+    atlasList.hidden = !atlasRows.length;
+    plot.parentElement.hidden = !atlasRows.length;
+    renderPlot();
+    showMemory();
+    if (reading) memory.querySelector('button')?.focus({ preventScroll: true });
+    if (focused) atlasList.querySelector('[aria-pressed=true]')?.focus({ preventScroll:true });
+}
+
+function renderPlot() {
+    // Leave room for the shop directly above the selected pin.
+    const points = positions(atlasRows, Math.max(0, plot.clientWidth - 70), Math.max(0, plot.clientHeight - 94));
+    const focus = plot.contains(document.activeElement);
+    plot.innerHTML = points.map(({index,x,y}) =>
+        `<button style="left:${x+35}px;top:${y+66}px" data-index="${index}">${index+1}</button>`).join('');
+    for (const button of plot.children) {
+        const row = atlasRows[button.dataset.index];
+        button.setAttribute('aria-label', [button.textContent,row.name,row.address].filter(Boolean).join(' · '));
+        button.setAttribute('aria-pressed', String(row.id === memoryId));
+    }
+    document.getElementById('plot-key').textContent = points.length
+        ? `North up · ${points.length} of ${atlasRows.length} positions · Pins may overlap`
+        : 'No positions recorded. Choose from the list.';
+    moveShop();
+    if (focus) plot.querySelector('[aria-pressed=true]')?.focus({ preventScroll:true });
+}
+
+function moveShop() {
+    const pin = plot.querySelector('[aria-pressed=true]');
+    shop.toggleAttribute('hidden', !pin);
+    if (!pin) return;
+    shop.style.left = pin.style.left;
+    shop.style.top = pin.style.top;
+}
+
+function memoryCaption(row) {
+    const date = row.visited_at?.toDate?.().toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+    const label = row.status === 'wishlist' ? 'Saved' : renderCategoryBadge(row.user_rating) || 'Visited';
+    return [label, date].filter(Boolean).join(' · ');
+}
+
+function showMemory() {
+    const row = atlasRows.find(item => item.id === memoryId);
+    if (!row) {
+        memory.innerHTML = atlasSearch.value || atlasFilter !== 'all'
+            ? '<p>No recent matches.</p><button data-clear>Clear filters</button>'
+            : '<p>Your recent places will appear here. Log a visit or save a pick to begin.</p>';
+        return;
+    }
+    for (const button of atlas.querySelectorAll('[data-index]')) {
+        button.setAttribute('aria-pressed', String(atlasRows[button.dataset.index] === row));
+    }
+    moveShop();
+    const active = atlasList.querySelector('[aria-pressed=true]');
+    if (active) atlasList.scrollTop = active.offsetTop - (atlasList.clientHeight - active.offsetHeight)/2;
+    const saved = row.status === 'wishlist';
+    const dishes = Array.isArray(row.order_items) ? row.order_items.filter(item => typeof item === 'string') : [];
+    const order = formatOrderItems(dishes);
+    const labels = Array.isArray(row.tags) ? row.tags.map(tag => String(tag).replaceAll('_', ' ')).join(' · ') : '';
+    const count = saved ? 0 : getRestaurantVisitStats(row, allPlaces).count;
+    memory.innerHTML = `
+        <div class="print"><canvas aria-hidden="true"></canvas><small>Illustration</small></div>
+        <article>
+            <small>${escapeHtml(memoryCaption(row))}</small>
+            <h3>${escapeHtml(row.name)}</h3>
+            <p>${escapeHtml(row.address || 'Address unknown')}${located(row) ? '' : ' · Position unknown'}</p>
+            ${order ? `<strong>${escapeHtml(order)}</strong>` : ''}
+            ${row.notes ? `<p class="memory-note">${row.source === 'ai_recommendation' ? 'Pick notes · ' : ''}${escapeHtml(cleanVisitNotes(String(row.notes)))}</p>` : ''}
+            ${labels ? `<p>${escapeHtml(labels)}</p>` : ''}
+            ${count > 1 ? `<p>${count} recent visits here</p>` : ''}
+            <button data-revisit>${saved ? 'Log this visit' : 'Log another visit'}</button>
+            ${!isLocalUiPreview && row.place_id && !row.place_id.startsWith('scanned_') ? `<a href="${getGooglePlaceUrl(row)}" target="_blank" rel="noopener">Maps ↗</a>` : ''}
+        </article>`;
+    const print = Array.from(String(row.place_id || row.id)).reduce((sum, ch) => sum + ch.charCodeAt(0), 0);
+    paintPrint(memory.querySelector('canvas'), print % 3);
+}
+
+function revealSavedMemory(id) {
+    if (!id || currentView !== 'feed' || !allPlaces.some(row => row.id === id && row.uid === currentUser?.uid)) return;
+    resetAtlas(id);
+    reveal(memory);
+}
+
+function resetAtlas(id = null) {
+    atlasSearch.value = '';
+    memoryId = id;
+    atlasFilter = 'all';
+    renderAtlas();
+}
+
+atlasSearch.addEventListener('input', renderAtlas);
+if ('ResizeObserver' in window) new ResizeObserver(renderPlot).observe(plot);
+else window.addEventListener('resize', renderPlot);
+
+// Atlas is an anchor inside Home, not another map or history query.
+const homeLink = document.querySelector('.nav-item[data-view="feed"]');
+function markAtlasSection() {
+    const rect = atlas.getBoundingClientRect();
+    const inAtlas = currentView === 'feed' && rect.top < innerHeight / 3 && rect.bottom > innerHeight / 3;
+    atlasLink.classList.toggle('active', inAtlas);
+    homeLink.classList.toggle('active', currentView === 'feed' && !inAtlas);
+}
+window.addEventListener('scroll', markAtlasSection, { passive: true });
+atlas.addEventListener('click', event => {
+    const button = event.target.closest('button');
+    if (!button) return;
+    if (button.dataset.kind) {
+        atlasFilter = button.dataset.kind;
+        renderAtlas();
+    } else if (button.hasAttribute('data-clear')) {
+        resetAtlas();
+        atlasSearch.focus();
+    } else if (button === rediscover || button.hasAttribute('data-index')) {
+        const index = button === rediscover
+            ? (atlasRows.findIndex(row => row.id === memoryId)+1) % atlasRows.length
+            : Number(button.dataset.index);
+        memoryId = atlasRows[index].id;
+        showMemory();
+        if (memory.getBoundingClientRect().top < 0 || memory.getBoundingClientRect().top > innerHeight - 160) {
+            memory.scrollIntoView({block:'start', behavior:scrollBehavior()});
+        }
+    } else if (button.hasAttribute('data-revisit')) {
+        const row = allPlaces.find(item => item.id === memoryId && item.uid === currentUser?.uid);
+        if (!row || formSave || receiptScan) return;
+        if (selectedPlace || searchInput.value || notesInput.value || tags.length || tagsInput.value || getSelectedRating() || scannedReceiptData) {
+            showToast('Finish your open log first.', 'info');
+        } else {
+            invalidateRestaurantSelection();
+            selectedPlace = row;
+            searchInput.value = row.name;
+            updateSaveBtn();
+        }
+        openQuickLogBtn.click();
+    }
+});
+
+paintCity(document.getElementById('city'));
 
 // ===== Auth =====
 googleSignInBtn.addEventListener('click', async () => {
@@ -339,8 +523,8 @@ function renderDecisionControls() {
     });
 
     const mealLabel = getMealLabel();
-    decisionEyebrow.textContent = `${mealLabel}, decided`;
-    getRecommendationBtn.textContent = `Find ${selectedMealPeriod} picks`;
+    decisionEyebrow.textContent = `${mealLabel} · ${tastePreferences.maxDistanceMiles} mi · ${'$'.repeat(tastePreferences.priceLevel)}`;
+    if (!getRecommendationBtn.disabled) getRecommendationBtn.textContent = `Find ${selectedMealPeriod}`;
     renderRecommendationPrompt(
         allPlaces.filter(place => !place.status || place.status === 'visited'),
         allPlaces.filter(place => place.status === 'wishlist')
@@ -413,13 +597,15 @@ function switchView(viewId) {
         view.classList.toggle('active', view.id === `view-${viewId}`);
     });
 
+    markAtlasSection();
     // Special logic for Map view
+    if (viewId === 'feed' && !('ResizeObserver' in window)) renderPlot();
     if (viewId === 'map' && !map) {
         initMap();
     }
 
     // Scroll to top
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    window.scrollTo({ top: 0, behavior: scrollBehavior() });
 }
 
 // ===== Google Places Autocomplete =====
@@ -554,6 +740,8 @@ function updateSaveBtn() {
             : '';
     }
     const busy = !!formSave || !!pendingCheckinSave || !!receiptScan;
+    document.getElementById('log-branch').textContent = selectedPlace
+        ? [selectedPlace.name,selectedPlace.address].filter(Boolean).join(' · ') : '';
     visitCheckin.disabled = busy;
     saveBtn.disabled = busy || !selectedPlace || !getSelectedRating()
         || (!!visitMatch && !visitCheckin.querySelector('input:checked'));
@@ -567,7 +755,7 @@ wishlistBtn.addEventListener('click', () => handleSave('wishlist'));
 getRecommendationBtn.addEventListener('click', handleHomeRecommendations);
 openQuickLogBtn.addEventListener('click', () => {
     quickLogPanel.open = true;
-    requestAnimationFrame(() => quickLogPanel.scrollIntoView({ behavior: 'smooth', block: 'start' }));
+    requestAnimationFrame(() => reveal(quickLogPanel.querySelector('summary')));
 });
 openConciergeBtn.addEventListener('click', openAiModal);
 
@@ -704,6 +892,7 @@ function resetUserScopedClientState() {
     scannedReceiptData = null;
     tags = [];
     allPlaces = [];
+    resetAtlas();
     historyPages = null;
     currentCircle = null;
     if (circlePlacesUnsubscribe) {
@@ -760,6 +949,7 @@ function saveTastePreferences() {
 }
 
 function renderPreferenceControls() {
+    renderDecisionControls();
     preferencePanel.querySelectorAll('[data-preference-value]').forEach(option => {
         const group = option.closest('[data-preference-group]')?.dataset.preferenceGroup;
         const value = option.dataset.preferenceValue;
@@ -1234,6 +1424,7 @@ async function handleSave(status) {
         renderTags();
         const checked = document.querySelector('.category-rating input:checked');
         if (checked) checked.checked = false;
+        revealSavedMemory(saved.id);
 
         return true;
     } catch (e) {
@@ -1445,6 +1636,7 @@ function updateViews() {
 
     renderHistoryFeed();
     renderPersonalWishlist();
+    renderAtlas();
     renderProfile(allPlaces);
     renderRecommendationPrompt(visited, wishlist);
     renderRecommendationHistory();
@@ -1575,7 +1767,7 @@ function renderHistoryFeed() {
         emptyState.querySelector('p').textContent = !olderHistory.hidden
             ? 'No visits in the loaded records.'
             : currentCircle && currentFeedFilter === 'circle' ? 'No Circle visits here yet.'
-                : 'No visits logged yet. Use “Log a place” above whenever you want to remember one.';
+                : 'No visits logged yet. Use “Log a visit” above whenever you want to remember one.';
         emptyState.style.display = 'block';
         return;
     }
@@ -1684,14 +1876,9 @@ function renderWishlist(places, position) {
 function renderRecommendationPrompt(visited, wishlist) {
     if (!nextPickCopy || !getRecommendationBtn) return;
 
-    const signalCount = visited.length + wishlist.length;
-    if (signalCount === 0) {
-        nextPickCopy.textContent = `Choose the vibe. Lincoln will find up to three verified nearby ${selectedMealPeriod} options in under 30 seconds.`;
-    } else if (visited.length < 3) {
-        nextPickCopy.textContent = `Three nearby ${selectedMealPeriod} options, using your early taste signals and the vibe you chose.`;
-    } else {
-        nextPickCopy.textContent = `A reliable ${selectedMealPeriod} match, something new, and one smart wildcard—personalized to you.`;
-    }
+    nextPickCopy.textContent = visited.length || wishlist.length
+        ? 'Up to three nearby picks shaped by your tastes.'
+        : 'Pick a mood for up to three nearby suggestions.';
 }
 
 function renderRecommendationHistory() {
@@ -1799,7 +1986,7 @@ async function handleHomeRecommendations() {
     if (!currentUser || !homeRecommendations) return;
 
     const session = historyPages;
-    const originalText = getRecommendationBtn.textContent;
+    const search = { meal: selectedMealPeriod, vibe: selectedVibe, preferences: { ...tastePreferences } };
     getRecommendationBtn.disabled = true;
     getRecommendationBtn.textContent = 'Thinking...';
     preferencePanel.hidden = true;
@@ -1807,15 +1994,16 @@ async function handleHomeRecommendations() {
     togglePreferencesBtn.textContent = 'Tune my picks';
     homeRecommendations.innerHTML = '<div class="inline-loading">Finding a place that fits your taste...</div>';
 
+    reveal(homeRecommendations);
     if (isLocalUiPreview) {
         const previewRecommendations = [
             { lane: 'reliable', name: 'Neighborhood Favorite', cuisine: 'Italian', price_range: '$$', reasoning: 'A dependable nearby match for your usual comfort-food mood.', google_rating: 4.7, is_open_now: true, verified: true, address: '12 Market Street' },
             { lane: 'new', name: 'Fresh Find Kitchen', cuisine: 'Thai', price_range: '$$', reasoning: 'Close to what you enjoy, with enough novelty to make this meal interesting.', google_rating: 4.6, is_open_now: true, verified: true, address: '48 Pine Avenue' },
             { lane: 'wildcard', name: 'The Clever Detour', cuisine: 'Mediterranean', price_range: '$$', reasoning: 'A change of pace near your search.', google_rating: 4.5, is_open_now: null, verified: true, address: '7 River Road' }
         ];
-        homeRecommendations.innerHTML = renderRecommendationCardsHtml(previewRecommendations, 'home');
+        showPicks(previewRecommendations, search);
         getRecommendationBtn.disabled = false;
-        getRecommendationBtn.textContent = originalText;
+        renderDecisionControls();
         return;
     }
 
@@ -1828,36 +2016,36 @@ async function handleHomeRecommendations() {
         } catch (locationError) {
             if (session !== historyPages) return;
             renderLocationError(locationError);
-            homeRecommendations.innerHTML = `<div class="inline-empty">${escapeHtml(getLocationErrorMessage(locationError))} Use Change to choose where to search.</div>`;
+            homeRecommendations.innerHTML = `<div class="inline-empty">${escapeHtml(getLocationErrorMessage(locationError))} <button class="text-action-btn" data-edit-location>Choose a location</button></div>`;
             return;
         }
         const result = await requestRecommendations({
             mode: 'three_lanes',
-            message: `Help me choose where to eat now. I want ${selectedMealPeriod} with a ${selectedVibe} vibe.`,
+            message: `Help me choose where to eat now. I want ${search.meal} with a ${search.vibe} vibe.`,
             lat: location.lat,
             lng: location.lng,
-            mealPeriod: selectedMealPeriod,
-            vibe: selectedVibe,
-            preferences: tastePreferences
+            mealPeriod: search.meal,
+            vibe: search.vibe,
+            preferences: search.preferences
         });
 
         if (session !== historyPages) return;
         if (!result.recommendations || result.recommendations.length === 0) {
-            homeRecommendations.innerHTML = `<div class="inline-empty">${escapeHtml(result.reply || 'No recommendations yet. Add a few more places and try again.')}</div>`;
+            homeRecommendations.innerHTML = `<div class="inline-empty">${escapeHtml(result.reply || 'No recommendations yet. Add a few more places and try again.')} <button class="text-action-btn" data-edit-search>Adjust search</button></div>`;
             return;
         }
 
         await recordRecommendations(result.recommendations, 'home');
         if (session !== historyPages) return;
-        homeRecommendations.innerHTML = renderRecommendationCardsHtml(result.recommendations, 'home');
+        showPicks(result.recommendations, { ...search, location });
     } catch (e) {
         if (session !== historyPages) return;
         console.error("Home recommendation error:", e);
-        homeRecommendations.innerHTML = '<div class="inline-empty error">Could not load recommendations. Try again in a bit.</div>';
+        homeRecommendations.innerHTML = '<div class="inline-empty error">Could not load recommendations. <button class="text-action-btn" data-retry-picks>Try again</button></div>';
     } finally {
         if (session === historyPages) {
             getRecommendationBtn.disabled = false;
-            getRecommendationBtn.textContent = originalText;
+            renderDecisionControls();
         }
     }
 }
@@ -1888,7 +2076,37 @@ homeRecommendations.addEventListener('click', event => {
     });
 });
 
-function renderRecommendationCardsHtml(recommendations, surface) {
+function showPicks(recommendations, search) {
+    const { meal, vibe, location, preferences } = search;
+    const caption = [getMealLabel(meal), vibe === 'anything' ? '' : vibe,
+        location?.label, preferences.maxDistanceMiles + ' mi', '$'.repeat(preferences.priceLevel)].filter(Boolean);
+    homeRecommendations.innerHTML = `
+        <div class="pick-heading"><h3>${escapeHtml(caption.join(' · '))}</h3>
+        ${canHighlightPrice(recommendations) ? '<button type="button" class="price-highlight-toggle" aria-pressed="false" aria-controls="home-recommendations">Highlight $ picks</button>' : ''}</div>
+        <div class="lane-links">${recommendations.map((rec,i) =>
+            `<button data-jump="${i}">${escapeHtml(rec.name)}<small>${escapeHtml(distanceLabel(location, rec))} · ${'$'.repeat(recommendationPrice(rec) || 0) || '?'}</small></button>`).join('')}</div>
+        ${renderRecommendationCardsHtml(recommendations, 'home', search)}`;
+    homeRecommendations.querySelectorAll('canvas').forEach((canvas,i) => {
+        const variant = ['reliable', 'new', 'wildcard'].indexOf(recommendations[i].lane);
+        paintPrint(canvas, variant < 0 ? i % 3 : variant);
+    });
+}
+
+function distanceLabel(location, rec) {
+    if (!located(location) || !located(rec)) return 'Distance unknown';
+    const miles = calculateDistance(location.lat, location.lng, rec.lat, rec.lng)/1.609344;
+    return miles < 0.1 ? '<0.1 mi' : miles.toFixed(1) + ' mi';
+}
+
+homeRecommendations.addEventListener('click', event => {
+    if (event.target.closest('[data-retry-picks]')) getRecommendationBtn.click();
+    if (event.target.closest('[data-edit-location]')) changeLocationBtn.click();
+    if (event.target.closest('[data-edit-search]')) reveal(getRecommendationBtn);
+    const button = event.target.closest('[data-jump]');
+    if (button) reveal(homeRecommendations.querySelectorAll('.home-rec-card')[button.dataset.jump]);
+});
+
+function renderRecommendationCardsHtml(recommendations, surface, search) {
     const laneLabels = {
         reliable: 'Reliable match',
         new: 'Something new',
@@ -1904,20 +2122,23 @@ function renderRecommendationCardsHtml(recommendations, surface) {
         const fallbackLane = ['reliable', 'new', 'wildcard'][index];
         const lane = rec.lane || (surface === 'home' ? fallbackLane : null);
         const laneLabel = lane ? `<span class="recommendation-lane">${escapeHtml(laneLabels[lane] || lane)}</span>` : '';
-        const heading = offerHighlight && index === 0
-            ? `<div class="price-heading">
-                ${laneLabel}
-                <button type="button" class="price-highlight-toggle" aria-pressed="false"
-                    aria-controls="home-recommendations">Highlight $ picks</button>
-               </div>`
-            : laneLabel;
+        const last = search && allPlaces.find(row => row.uid === currentUser?.uid &&
+            (!row.status || row.status === 'visited') && sameBranch(row, rec));
+        const evidence = last ? 'Recent visit · ' + (renderCategoryBadge(last.user_rating) || 'Tried')
+            : search?.preferences.cuisines.includes(rec.cuisine?.toLowerCase()) ? 'Preferred cuisine' : '';
+        const heading = search ? `
+            <div class="print"><canvas aria-hidden="true"></canvas><small>Illustration</small></div>
+            ${laneLabel}
+            <p class="comparison">${escapeHtml(distanceLabel(search.location,rec))}${located(search.location) && located(rec) ? ' straight line' : ''}
+                ${tier ? ' · ' + (tier === search.preferences.priceLevel ? 'At your tier' : tier < search.preferences.priceLevel ? 'Below your tier' : 'Above your tier') : ''}
+                ${evidence ? ' · ' + escapeHtml(evidence) : ''}</p>` : laneLabel;
         const stars = rec.google_rating ? `⭐ ${rec.google_rating}` : '';
         const openStatus = rec.is_open_now === true ? '🟢 Open now' : rec.is_open_now === false ? '🟡 Closed now' : '';
         const verified = rec.verified === true && rec.place_id ? '✓ Place verified' : '';
         const bookLinks = renderCardActions(rec.name, rec.lat, rec.lng, rec.place_id, rec.address, surface === 'home');
 
         return `
-            <div class="ai-rec-card ${surface === 'home' ? 'home-rec-card' : ''}" data-rec-card="${encodedKey}"${offerHighlight && tier === 1 ? ' data-low-price' : ''}>
+            <div class="ai-rec-card ${surface === 'home' ? 'home-rec-card' : ''}" tabindex="-1" data-rec-card="${encodedKey}"${offerHighlight && tier === 1 ? ' data-low-price' : ''}>
                 ${heading}
                 <h4>
                     ${escapeHtml(rec.name)}
@@ -1928,7 +2149,7 @@ function renderRecommendationCardsHtml(recommendations, surface) {
                 <div class="rec-meta">
                     ${rec.cuisine ? `<span>🍽 ${escapeHtml(rec.cuisine)}</span>` : ''}
                     <span class="rec-price">${priceLabel}</span>
-                    ${stars ? `<span>${stars}</span>` : ''}
+                    ${stars ? `<span>${escapeHtml(stars)}</span>` : ''}
                     ${openStatus ? `<span>${openStatus}</span>` : ''}
                 </div>
                 <div class="rec-actions">
@@ -2006,6 +2227,7 @@ async function handleRecommendationAction(rec, action, btn) {
         window.open(getGooglePlaceUrl(rec), '_blank', 'noopener');
         storePendingCheckin(rec);
         renderPendingCheckin();
+        if (!pendingCheckin.hidden && currentView === 'feed') reveal(pendingCheckin);
         btn.textContent = 'Place opened';
         btn.disabled = true;
         pendingChoiceSavePromise = saveRecommendation(rec, 'wishlist').catch(e => {
@@ -2168,6 +2390,7 @@ pendingCheckin.addEventListener('click', async (e) => {
 
     const rating = Number(ratingButton.dataset.checkinRating);
     if (![1, 2, 3].includes(rating)) return;
+    let failed = false;
     const attempt = { rating, key: getPendingCheckinStorageKey(), record: JSON.stringify(pending) };
     const isCurrent = () => pendingCheckinSave === attempt
         && getPendingCheckinStorageKey() === attempt.key
@@ -2188,9 +2411,11 @@ pendingCheckin.addEventListener('click', async (e) => {
         if (!isCurrent()) return;
         if (saved) {
             clearPendingCheckin();
-            showToast('Visit saved. Your next picks just got smarter.', 'success');
+            pendingCheckin.hidden = true;
+            revealSavedMemory(saved.id);
+            showToast('Visit saved.', 'success');
         } else {
-            showToast('Could not save that check-in. Try again.', 'error');
+            failed = true;
         }
     } finally {
         if (pendingCheckinSave === attempt) {
@@ -2198,6 +2423,11 @@ pendingCheckin.addEventListener('click', async (e) => {
                 && (document.activeElement === document.body || document.activeElement === ratingButton);
             pendingCheckinSave = null;
             renderPendingCheckin();
+            if (failed && !pendingCheckin.hidden) {
+                const message = document.createElement('p');
+                message.textContent = 'Could not save that check-in. Tap your rating to try again.';
+                pendingCheckin.prepend(message);
+            }
             if (restoreFocus) pendingCheckin.querySelector(`[data-checkin-rating="${rating}"]`)?.focus();
         }
     }
@@ -2224,8 +2454,7 @@ async function savePendingCheckin(pending, rating) {
     };
 
     try {
-        await writeSavedPlace(payload, pending.saved_place_id, { feedback: true, chosenAt });
-        return true;
+        return await writeSavedPlace(payload, pending.saved_place_id, { feedback: true, chosenAt });
     } catch (error) {
         console.error('Pending check-in save failed:', error);
         return false;
@@ -2738,7 +2967,7 @@ async function handleConciergeChat(userText) {
         setTimeout(() => {
             aiChatHistory.parentElement.scrollTo({
                 top: aiChatHistory.parentElement.scrollHeight,
-                behavior: 'smooth'
+                behavior: scrollBehavior()
             });
         }, 100);
     }
@@ -2757,7 +2986,7 @@ function appendChatBubble(role, content, isHtml = false) {
     // Auto scroll chat list
     aiChatHistory.parentElement.scrollTo({
         top: aiChatHistory.parentElement.scrollHeight,
-        behavior: 'smooth'
+        behavior: scrollBehavior()
     });
 }
 
@@ -3108,7 +3337,7 @@ if ('serviceWorker' in navigator) {
             window.location.reload();
         });
 
-        navigator.serviceWorker.register('/sw.js?v=33')
+        navigator.serviceWorker.register('/sw.js?v=34')
             .then(reg => {
                 console.log('Service Worker registered successfully.', reg.scope);
 
